@@ -30,7 +30,8 @@ import { listModels, directModels, capabilities, catalogueModels, modelSettingsF
 import { veniceWorkerDeployLine } from '../lib/venice-guest.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, buildFailoverPlan, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
-import { runRoutePrecheck, routePrecheckLines, routeFailureText, ROUTE_GATE_TIMEOUT_MS, ROUTE_GATE_MAX_TOKENS, ROUTE_GATE_PROMPT } from '../lib/route-precheck.mjs';
+import { addReservedTrialRoutes, runRoutePrecheck, routePrecheckLines, routeFailureText, ROUTE_GATE_TIMEOUT_MS, ROUTE_GATE_MAX_TOKENS, ROUTE_GATE_PROMPT } from '../lib/route-precheck.mjs';
+import { noSignupCapsSnapshot } from '../lib/no-signup-routes.mjs';
 import { waitForReset } from '../lib/reset-wait.mjs';
 import { creationNamedFiles, testsProtected, isTestPath, specLiterals, missingSpecLiterals, frameworkDrift, printedSourceMissing, missingSpecCommands, testCoverageShort, specDeficiencies, specAnchorNote, stemDrift, stemVariantBlock, numericIdDrift, frameworkInstallBlock, frameworkConfigBlock, pinnedContentStrings, assertionTamperBlock, specFiles, scaffoldAllowed } from '../lib/spec-files.mjs';
 import { localReviewRetryOptions } from '../lib/failover.mjs';
@@ -38,7 +39,7 @@ import { createStreamGate } from '../lib/stream-gate.mjs';
 import { createOutageSurvivor, outageEligibleTask, isOutageFailure, OUTAGE_NARRATION_TICK_MS, FAST_TASK_OUTAGE_BASE_DELAY_MS, FAST_TASK_OUTAGE_MAX_DELAY_MS } from '../lib/outage.mjs';
 import { runHookwatchSelfCheck } from '../lib/staged-selfcheck.mjs';
 import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget, proofReserveMsFor, shiftDeadlineForProviderWait } from '../lib/build-budget.mjs';
-import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines, reconcileCountedLines, countedLinesLines, fixTestRunnerText, buildReadmeContent, repairReadmeContent, sliceSpecDeficiencies, sliceFinalAnswer, SLICE_STEP_FIRST_BYTE_MS, createGateRouteState, pickGateRoute, recordGateStepFailure, recordGateStepOutcome, sliceStepLine, sliceResumeLine, buildSliceResumePrompt, guidedPlanLines, sliceStateDigest, sliceVerifyReserveMs, gateRoutePriority } from '../lib/slices.mjs';
+import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines, reconcileCountedLines, countedLinesLines, fixTestRunnerText, buildReadmeContent, repairReadmeContent, sliceSpecDeficiencies, sliceFinalAnswer, applySliceRunConclusion, SLICE_STEP_FIRST_BYTE_MS, createGateRouteState, pickGateRoute, recordGateStepFailure, recordGateStepOutcome, sliceStepLine, sliceResumeLine, buildSliceResumePrompt, guidedPlanLines, sliceStateDigest, sliceVerifyReserveMs, gateRoutePriority } from '../lib/slices.mjs';
 import { gateCandidateAllowed } from '../lib/route-precheck.mjs';
 import { acquireLiveTaskLock } from '../lib/live-task-priority.mjs';
 import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine, reconcileBuildStateAfterRewind } from '../lib/build-state.mjs';
@@ -13412,14 +13413,21 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     ? agent.runErrors
     : createRunErrorLog({ root, runId: agent.runId || null });
   agent.runErrors = runErrors;
-  const flushRunErrors = async (metrics = agent.metrics) => {
+  const flushRunErrors = async (metrics = agent.metrics, { allowSlice = false } = {}) => {
+    // Round 38: a slice turn is a sub-turn of the one run. It must not
+    // write its own error scan or flip the run's verified state; the slice
+    // conclusion prints and flushes the whole run once.
+    if (agent.sliceMode === true && !allowSlice) return metrics?.runErrors || null;
     if (!runErrors || runErrors.written) return metrics?.runErrors || null;
     if (metrics?.plainChat && !(runErrors.entries?.length)) return null;
     if (metrics?.stopReason === 'verified_answer' && metrics?.verification === 'passed') {
       // The independent finish gate already proved the real output. Stray
       // path misses from exploratory reads are not open work and must not
       // flip the verified conclusion into open_errors at report time.
-      const gateProved = metrics?.finishCheck?.ok === true;
+      const sliceProved = Array.isArray(metrics?.sliceResults) && metrics.sliceResults.length > 0
+        && metrics.sliceResults.every((r) => r && r.counted)
+        && metrics?.verification === 'passed';
+      const gateProved = metrics?.finishCheck?.ok === true || sliceProved;
       runErrors.recover((e) => e.kind === 'provider_error' || e.kind === 'provider_wait_limit' || gateProved);
     }
     const summary = await runErrors.write(root);
@@ -13440,6 +13448,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
     return summary;
   };
   const printTaskSummary = async ({ force = false } = {}) => {
+    if (agent.sliceMode === true && !force) return;
     if (!force) clearActiveReport?.();
           const metrics = agent.metrics;
     if (metrics && !metrics.summaryPrinted) {
@@ -13459,7 +13468,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       try { Object.defineProperty(metrics, 'swarmTiming', { value: activeSwarmTiming.summary(), enumerable: false, configurable: true }); } catch { /* report only */ }
       try { metrics.phaseTiming = activeSwarmTiming.phaseSummary(); } catch { /* report only */ }
     }
-    await flushRunErrors(metrics);
+    await flushRunErrors(metrics, { allowSlice: force });
     if (!metrics || (metrics.summaryPrinted && !force) || metrics.plainChat || agent.isSubagent || agent.suppressSummary) return;
     try {
       if (!hasTaskReport(metrics) && !force) return;
@@ -13544,6 +13553,7 @@ export async function turn(model, messages, rl, root, completeFn, gateway = {}, 
       }
     } catch { /* a report is optional; never break the turn for it */ }
   };
+  agent.printTaskSummary = printTaskSummary;
   const clearActiveReport = registerActiveTurnReport({
     agent, print: printTaskSummary,
     refreshReport: () => printTaskSummary({ force: true }),
@@ -18513,6 +18523,7 @@ async function main(workspaceOverride = null) {
       // A route passes only when the done sentinel arrives within 60s with
       // no error code. A 1-token probe is never enough to start slice 1.
       const precheckCandidates = [];
+      const trialReservedModels = [];
       const seenRoutes = new Set();
       let failoverPlan = [];
       try {
@@ -18524,7 +18535,17 @@ async function main(workspaceOverride = null) {
         const key = `${m.provider}/${m.id}`;
         if (seenRoutes.has(key)) continue;
         seenRoutes.add(key);
-        precheckCandidates.push(m);
+        if (String(m.provider || '').trim().toLowerCase() === 'abliteratedai') trialReservedModels.push(m);
+        else precheckCandidates.push(m);
+      }
+      const trialBlocked = new Set();
+      if (trialReservedModels.length) {
+        try {
+          const caps = await noSignupCapsSnapshot();
+          for (const r of caps) {
+            if (r?.capped || r?.coolingDown || r?.poolEmpty || r?.blocked) trialBlocked.add(String(r.provider || '').toLowerCase());
+          }
+        } catch { /* if cap state is unreadable, the real slice still enforces the lease */ }
       }
       // Real tool probe: write/edit/test calls parsed and scored for
       // validity. Tools enabled with a narrow scope; calls are scored,
@@ -18543,7 +18564,10 @@ async function main(workspaceOverride = null) {
         allowedTool: gateToolScope,
         expectedFiles: ['.termux-code/gate-probe.mjs'],
       });
-      const runGate = () => runRoutePrecheck(precheckCandidates, probeRoute, { perRouteMs: ROUTE_GATE_TIMEOUT_MS, prefer: gateRoutePriority });
+      const runGate = async () => {
+        const probed = await runRoutePrecheck(precheckCandidates, probeRoute, { perRouteMs: ROUTE_GATE_TIMEOUT_MS, prefer: gateRoutePriority });
+        return addReservedTrialRoutes(probed, trialReservedModels, { prefer: gateRoutePriority, blocked: trialBlocked });
+      };
       const recordGateRows = (phase, result) => {
         sliceMode[phase] = result.routes.map((r) => ({ name: r.name, ok: r.ok, sentinel: r.sentinel, validity: r.validity, ms: r.ms, status: r.status }));
         for (const line of routePrecheckLines(result, { verbose: args.verbose === true })) console.error(C.dim('  ' + line));
@@ -18898,18 +18922,45 @@ async function main(workspaceOverride = null) {
       } else {
         reasoning = await prepareReasoning(prompt);
         if (!allowedToolsRun) activeTaskToolScope = taskToolScope(prompt);
-        const runTurnSlice = (overrides = {}) => withWakeLock(() => turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
-          gateway: cfg.gateway,
-          gatewayToken: cfg.gatewayToken,
-        }, { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, onDeadlineShift: (fn) => { activeRunDeadlineShift = fn; }, onModelTimerControl: (control, active) => { if (active) { activeModelTimerControls.add(control); if (modelTimersPaused) control.pause(); } else activeModelTimerControls.delete(control); }, deadlineMs: buildDeadlineMs, buildBudgetMs, hardWallBudget, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, routeTrace: true, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: (opts) => tracker.resetRunFailures?.(opts), resetSlowFallbackSlice: () => { for (const sf of sessionSlowFallback.values()) sf.resetSlice?.(); }, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
+        let topSliceAgent = null;
+        const mergeSliceMetrics = (outer, sub) => {
+          if (!outer || !sub) return;
+          outer.completionCalls = (Number(outer.completionCalls) || 0) + (Number(sub.completionCalls) || 0);
+          outer.toolResults = (Number(outer.toolResults) || 0) + (Number(sub.toolResults) || 0);
+          if (sub.usage) {
+            const u = (outer.usage ||= { prompt: 0, completion: 0 });
+            u.prompt = (Number(u.prompt) || 0) + (Number(sub.usage.prompt) || 0);
+            u.completion = (Number(u.completion) || 0) + (Number(sub.usage.completion) || 0);
+          }
+          if (sub.lastResponseRoute) outer.lastResponseRoute = sub.lastResponseRoute;
+          for (const key of ['reportSteps', 'reportRoutes', 'reportSideWork', 'routesUsed', 'providerFailures', 'providerAttemptDetails', 'pathMisses']) {
+            if (Array.isArray(sub[key]) && sub[key].length) outer[key] = [...(outer[key] || []), ...sub[key]];
+          }
+          if (sub.phaseTiming) outer.phaseTiming = sub.phaseTiming;
+        };
+        const runTurnSlice = (overrides = {}) => withWakeLock(async () => {
+          const nested = overrides.subTurn === true;
+          const subMetrics = nested ? {} : null;
+          const callAgent = { promptContext: activeBigPrompt, verify: verifyState, summarize, verbose: args.verbose || state.verbose, compactProgress: true, trace: state.trace, mcpServers, mcpLoaded: mcpLoadedTools, reconSettings: currentRecon, isReconActive: reconActiveNow, reconState: reconSession, startBackend: ensureLocalRecon, session: sessionCommands, spawn: spawnAgent, spawnBatch, hooks: hooksReport.hooks, promptRunner: promptHookRunner, stopHookMaxBlocks: 6, qualityGates: !args.scripted, vaultStoreDetected: async (item) => (await ensureVaultOpen()) ? vault().storeDetected(item) : null, escalateRoute, memoryState, permissionMode, permissionAllow, permissionDeny, isTTY: process.stdin.isTTY === true, todos, onTodos: setTodos, rewind: rewindStore, debugTools: args.debugTools === true, timeouts, abortSignal: oneShotCtl.signal, resetAbortSignalForSlice, onDeadlineShift: (fn) => { activeRunDeadlineShift = fn; }, onModelTimerControl: (control, active) => { if (active) { activeModelTimerControls.add(control); if (modelTimersPaused) control.pause(); } else activeModelTimerControls.delete(control); }, deadlineMs: buildDeadlineMs, buildBudgetMs, hardWallBudget, onSlow: ({ elapsedMs }) => console.log(C.dim(`  [wait] tool running ${Math.max(1, Math.round(elapsedMs / 1000))}s · ctrl-c to stop`)), destructiveMode: 'allow', checkpoint: persist, reasoning, metrics, usageLedger, routeTrace: true, sessionId: session.meta.id ?? null, runId: activeRunId || null, statelessOneShot: !session.meta.id, oneShot: oneShotActive, narration: true, narrationController: narration, queuedCount: () => 0, allowedTools: allowedToolsRun, maxTurns: args.maxTurns ?? null, onChanged: noteChanged, resetSliceParks: (opts) => tracker.resetRunFailures?.(opts), resetSlowFallbackSlice: () => { for (const sf of sessionSlowFallback.values()) sf.resetSlice?.(); }, stream: headlessStream, todos, archiveContext, onContextCompacted, signalResult,
           ...overrides,
+          ...(subMetrics ? { metrics: subMetrics } : {}),
           swarmModuleRoutes: () => sessionSwarmHealth.order(
             models.filter((m) => m && !isGuestModel(m) &&
               (m.provider === 'freeai' || m.provider === 'horde')),
             { taskKind: 'general' }),
           swarmModuleWrite: (route, msgs, opts = {}) => complete(route, msgs, process.env, [], {
             baseTools: false, signal: opts.signal, timeouts, verbose: false, maxTokens: opts.maxTokens, onHordeJob: opts.onHordeJob, onJobId: opts.onJobId, resumeHordeJobId: opts.resumeHordeJobId,
-          }) }), { config: cfg, root, env: process.env });
+          }) };
+          if (!nested && overrides.sliceMode === true) topSliceAgent = callAgent;
+          try {
+            return await turn(model, messages, rl, root, (opts) => completeFor(messages, null, mainToolScope, opts), {
+              gateway: cfg.gateway,
+              gatewayToken: cfg.gatewayToken,
+            }, callAgent, { config: cfg, root, env: process.env });
+          } finally {
+            if (subMetrics) mergeSliceMetrics(metrics, subMetrics);
+          }
+        });
         if (sliceMode) {
           const overallDeadline = sliceMode.startedAt + sliceMode.overallMs;
           const priorFiles = new Map();
@@ -19141,6 +19192,7 @@ async function main(workspaceOverride = null) {
                       abortSignal: oneShotCtl.signal,
                       autoContinue: false,
                       sliceMode: true,
+                      subTurn: true,
                     });
                     let check = '';
                     if (/\.(?:mjs|js|cjs)$/.test(file)) {
@@ -19201,6 +19253,7 @@ async function main(workspaceOverride = null) {
                 abortSignal: oneShotCtl.signal,
                 autoContinue: false,
                 sliceMode: true,
+                subTurn: true,
               });
               testState = runSliceTestIfExists(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
               const test = testState.test;
@@ -19333,34 +19386,10 @@ async function main(workspaceOverride = null) {
             overallMs: sliceMode.overallMs,
             elapsedMs: Date.now() - sliceMode.startedAt,
           };
-          const allCounted = sliceMode.results.length === slicePlan.slices.length
-            && sliceMode.results.every((r) => r.counted) && !finalDef.length;
-          metrics.deliverables = slicePlan.files;
-          // Independent slice test is real check evidence for completion.
-          if (lastTest && !lastTest.skipped) {
-            metrics.summaryChecks = [
-              ...(metrics.summaryChecks || []).filter((c) => c?.command !== slicePlan.testCommand),
-              { command: slicePlan.testCommand, status: lastTest.ok ? 'passed' : 'failed' },
-            ];
-          }
-          metrics.summaryFiles = [
-            ...(metrics.summaryFiles || []).filter((f) => !slicePlan.files.includes(f?.path)),
-            ...slicePlan.files.filter((f) => String(finalFiles[f] ?? '').trim())
-              .map((f) => ({ path: f, action: 'written', detail: `${(finalFiles[f].match(/\n/g) || []).length} lines` })),
-          ];
+          const { allCounted, answer: sliceAnswerText } = applySliceRunConclusion(metrics, {
+            prompt, plan: slicePlan, results: sliceMode.results, finalDef, finalFiles, lastTest,
+          });
           if (!allCounted) {
-            const failedCount = sliceMode.results.filter((r) => !r.counted).length;
-            metrics.stopReason = 'incomplete';
-            metrics.verification = 'failed';
-            metrics.remainingDeliverables = [...new Set([
-              ...slicePlan.files.filter((f) => !String(finalFiles[f] ?? '').trim()),
-              ...finalDef,
-            ])];
-            metrics.unverified = {
-              check: slicePlan.testCommand,
-              reason: finalDef.length ? finalDef.join('; ') : `${failedCount} of ${slicePlan.slices.length} slice(s) not counted`,
-              nextStep: 'resume the task; checkpoint is saved and each green slice counts on its own',
-            };
             try {
               await writeTaskCheckpoint(root, checkpointSnapshot(createTaskProgress(prompt), {
                 prompt, stopReason: 'incomplete', sessionId: session.meta.id ?? null,
@@ -19370,14 +19399,13 @@ async function main(workspaceOverride = null) {
                 verification: 'failed', unverified: metrics.unverified, completionState: 'partial',
               }));
             } catch { /* checkpoint best effort; incomplete stays honest */ }
-          } else {
-            metrics.verification = 'passed';
-            metrics.stopReason = 'verified_answer';
           }
           // Deterministic final answer: Done / Not done yet / Next naming
           // every file (README included), never the model's prose alone.
-          answer = sliceFinalAnswer({ plan: slicePlan, results: sliceMode.results, deficiencies: finalDef, finalFiles })
-            + '\n' + slicesSummaryLines(sliceMode.results).join('\n');
+          answer = sliceAnswerText;
+          if (topSliceAgent?.printTaskSummary) {
+            try { await topSliceAgent.printTaskSummary({ force: true }); } catch { /* final report is best effort */ }
+          }
           pauseBuildBudgetTimer();
           for (const line of lineReport) console.log(C.dim('  ' + line));
           const summaryLines = slicesSummaryLines(sliceMode.results);
