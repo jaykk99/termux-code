@@ -1,1 +1,5 @@
-{}
+{
+  "name": "termux-code-venice-relay",
+  "main": "venice-relay.js",
+  "compatibility_date": "2026-01-01"
+}
