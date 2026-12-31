@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 
 import {
   CF_SWITCH_EVERY_DEFAULT,
@@ -118,6 +119,24 @@ describe('cloudflare key rotation', () => {
     const indexes = [];
     for (let i = 0; i < 17; i += 1) indexes.push(cloudflareCredential(env).index);
     assert.deepEqual(indexes, [...Array(8).fill(0), ...Array(8).fill(1), 0]);
+  });
+
+  it('does not lose increments when multiple processes rotate at once', async () => {
+    const env = envWith(TWO_KEYS);
+    const moduleUrl = new URL('../lib/cloudflare-keys.mjs', import.meta.url).href;
+    const childCode = `import { cloudflareCredential } from ${JSON.stringify(moduleUrl)}; for (let i = 0; i < 8; i += 1) cloudflareCredential(process.env);`;
+    const children = Array.from({ length: 4 }, () => new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', childCode], {
+        env: { ...process.env, ...env },
+        stdio: 'ignore',
+      });
+      child.once('error', reject);
+      child.once('exit', (code) => code === 0 ? resolve() : reject(new Error(`rotation child exited ${code}`)));
+    }));
+    await Promise.all(children);
+    const status = cloudflareStatus(env);
+    assert.equal(status.index, 0);
+    assert.equal(status.used, 0);
   });
 
   it('keeps the count on disk so a restart continues the same key', () => {
