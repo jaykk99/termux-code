@@ -8,7 +8,6 @@ import { createVeniceGuestCore } from '../workers/venice-guest/src/core.js';
 const WORKER_CORE_SOURCE = readFileSync(new URL('../workers/venice-guest/src/core.js', import.meta.url), 'utf8');
 const DECLARED_CAP_STRATEGY = /capStrategy:\s*["']([^"']+)["']/.exec(WORKER_CORE_SOURCE)?.[1] || '';
 const IS_PARK = DECLARED_CAP_STRATEGY === 'park-on-cap';
-const IS_ROTATE = DECLARED_CAP_STRATEGY === 'rotate-on-cap';
 
 const prompt = 'Reply with only the single word PONG.';
 const pageText = [
@@ -47,9 +46,9 @@ test('Worker advertises the current two-model catalogue', async () => {
   const response = await core.fetch(new Request('https://worker.test/'));
   const body = await response.json();
   assert.equal(body.ok, true);
-  assert.ok(IS_PARK || IS_ROTATE, `worker declares a known capStrategy, got ${JSON.stringify(DECLARED_CAP_STRATEGY)}`);
-  assert.equal(body.capStrategy, DECLARED_CAP_STRATEGY);
-  if (IS_PARK) assert.equal(body.capParkMs, 900000);
+  assert.equal(DECLARED_CAP_STRATEGY, 'park-on-cap');
+  assert.equal(body.capStrategy, 'park-on-cap');
+  assert.equal(body.capParkMs, 0);
   assert.deepEqual(body.models.map((m) => m.id), [
     'deepseek-v4-1-flash-uncensored',
     'olafangensan-glm-4.7-flash-heretic',
@@ -75,13 +74,14 @@ test('classic GLM response is cleaned before returning to Termux-Code', async ()
 });
 
 
-test('a daily cap parks the Worker and the next request launches no browser', async () => {
+test('a daily cap parks the Worker until UTC reset without retrying a fresh browser session', async () => {
   let launches = 0;
   const capText = 'Daily limit reached. Come back tomorrow.';
+  const now = Date.UTC(2026, 11, 31, 12, 0, 0);
   const core = createVeniceGuestCore({
     launchBrowser: async () => { launches += 1; return fakeBrowser(capText); },
     timing: fastTiming,
-    now: () => 1000,
+    now: () => now,
     sleep: async () => {},
   });
   const request = () => new Request('https://worker.test/', {
@@ -92,30 +92,19 @@ test('a daily cap parks the Worker and the next request launches no browser', as
   const first = await core.fetch(request());
   const firstBody = await first.json();
   assert.equal(firstBody.capped, true);
-  if (IS_PARK) {
-    assert.equal(firstBody.parked, true);
-    assert.equal(firstBody.retryAfterMs, 900000);
-    assert.equal(launches, 1);
+  assert.equal(firstBody.parked, true);
+  assert.equal(firstBody.rotated, undefined);
+  assert.match(firstBody.error, /egress-IP allowance/i);
+  assert.equal(firstBody.resetAt, Date.UTC(2027, 0, 1));
+  assert.equal(launches, 1, 'a capped response must not launch a replacement browser');
 
-    const second = await core.fetch(request());
-    const secondBody = await second.json();
-    assert.equal(secondBody.capped, true);
-    assert.equal(secondBody.parked, true);
-    assert.equal(secondBody.retryAfterMs, 900000);
-    assert.equal(launches, 1, 'parked request must not launch another browser');
-  } else {
-    assert.equal(firstBody.rotated, true);
-    assert.equal(firstBody.parked, undefined);
-    assert.match(firstBody.error, /daily limit reached after rotation/i);
-    assert.equal(launches, 2, 'one rotation attempt after the initial capped session');
-
-    const second = await core.fetch(request());
-    const secondBody = await second.json();
-    assert.equal(secondBody.capped, true);
-    assert.equal(secondBody.rotated, true);
-    assert.match(secondBody.error, /daily limit reached after rotation/i);
-    assert.equal(launches, 4, 'each capped call rotates once, then reports the cap');
-  }
+  const second = await core.fetch(request());
+  const secondBody = await second.json();
+  assert.equal(second.status, 429);
+  assert.equal(secondBody.capped, true);
+  assert.equal(secondBody.parked, true);
+  assert.equal(secondBody.retryAfterMs, Date.UTC(2027, 0, 1) - now);
+  assert.equal(launches, 1, 'parked requests must not launch another browser');
 });
 
 
