@@ -533,6 +533,7 @@
     "tests/round36-step-route-repick-2026-12-30.test.mjs",
     "tests/round37-open-route-live-2026-12-30.test.mjs",
     "tests/round38-route-lease-2026-12-30.test.mjs",
+    "tests/round39-reliability-2026-12-30.test.mjs",
     "tests/make-it-work-2026-12-30.test.mjs",
     "tests/exact-files-planner-failover-2026-12-30.test.mjs"
   ]

@@ -39,7 +39,7 @@ import { createStreamGate } from '../lib/stream-gate.mjs';
 import { createOutageSurvivor, outageEligibleTask, isOutageFailure, OUTAGE_NARRATION_TICK_MS, FAST_TASK_OUTAGE_BASE_DELAY_MS, FAST_TASK_OUTAGE_MAX_DELAY_MS } from '../lib/outage.mjs';
 import { runHookwatchSelfCheck } from '../lib/staged-selfcheck.mjs';
 import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget, proofReserveMsFor, shiftDeadlineForProviderWait } from '../lib/build-budget.mjs';
-import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines, reconcileCountedLines, countedLinesLines, fixTestRunnerText, buildReadmeContent, repairReadmeContent, sliceSpecDeficiencies, sliceFinalAnswer, applySliceRunConclusion, SLICE_STEP_FIRST_BYTE_MS, createGateRouteState, pickGateRoute, recordGateStepFailure, sliceStepLine, sliceResumeLine, buildSliceResumePrompt, gateRoutePriority } from '../lib/slices.mjs';
+import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, fixCjsRequireText, fixMissingTestImportsText, fixNotFoundAssertionText, buildRepoMap, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines, reconcileCountedLines, countedLinesLines, fixTestRunnerText, buildReadmeContent, repairReadmeContent, sliceSpecDeficiencies, sliceFinalAnswer, applySliceRunConclusion, SLICE_STEP_FIRST_BYTE_MS, createGateRouteState, pickGateRoute, recordGateStepFailure, sliceStepLine, sliceResumeLine, buildSliceResumePrompt, gateRoutePriority } from '../lib/slices.mjs';
 import { gateCandidateAllowed } from '../lib/route-precheck.mjs';
 import { acquireLiveTaskLock } from '../lib/live-task-priority.mjs';
 import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine, reconcileBuildStateAfterRewind } from '../lib/build-state.mjs';
@@ -18440,8 +18440,8 @@ async function main(workspaceOverride = null) {
       // Round 35: gate on a short real coding call, about 200 output tokens.
       // A route passes only when the done sentinel arrives within 60s with
       // no error code. A 1-token probe is never enough to start slice 1.
-      const precheckCandidates = [];
-      const trialReservedModels = [];
+      const trialCandidates = [];
+      const keylessCandidates = [];
       const seenRoutes = new Set();
       let failoverPlan = [];
       try {
@@ -18453,17 +18453,8 @@ async function main(workspaceOverride = null) {
         const key = `${m.provider}/${m.id}`;
         if (seenRoutes.has(key)) continue;
         seenRoutes.add(key);
-        if (String(m.provider || '').trim().toLowerCase() === 'abliteratedai') trialReservedModels.push(m);
-        else precheckCandidates.push(m);
-      }
-      const trialBlocked = new Set();
-      if (trialReservedModels.length) {
-        try {
-          const caps = await noSignupCapsSnapshot();
-          for (const r of caps) {
-            if (r?.capped || r?.coolingDown || r?.poolEmpty || r?.blocked) trialBlocked.add(String(r.provider || '').toLowerCase());
-          }
-        } catch { /* if cap state is unreadable, the real slice still enforces the lease */ }
+        if (String(m.provider || '').trim().toLowerCase() === 'abliteratedai') trialCandidates.push(m);
+        else keylessCandidates.push(m);
       }
       const probeRoute = (m, signal) => complete(m, [
         { role: 'user', content: ROUTE_GATE_PROMPT },
@@ -18472,8 +18463,36 @@ async function main(workspaceOverride = null) {
         timeoutMs: ROUTE_GATE_TIMEOUT_MS, signal,
       });
       const runGate = async () => {
-        const probed = await runRoutePrecheck(precheckCandidates, probeRoute, { perRouteMs: ROUTE_GATE_TIMEOUT_MS, prefer: gateRoutePriority });
-        return addReservedTrialRoutes(probed, trialReservedModels, { prefer: gateRoutePriority, blocked: trialBlocked });
+        // Round 39: probe AbliteratedAI's two uncensored models first, in
+        // order. A trial/capped 403 marks the provider capped for the run;
+        // stop calling it at once. Then probe the keyless list together.
+        const rows = [];
+        const blockedProviders = new Set();
+        try {
+          const caps = await noSignupCapsSnapshot();
+          for (const r of caps) {
+            if (r?.capped || r?.coolingDown || r?.poolEmpty || r?.blocked) blockedProviders.add(String(r.provider || '').toLowerCase());
+          }
+        } catch { /* the call itself still enforces the cap lease */ }
+        for (const m of trialCandidates) {
+          const provider = String(m.provider || '').trim().toLowerCase();
+          if (blockedProviders.has(provider)) continue;
+          const one = await runRoutePrecheck([m], probeRoute, { perRouteMs: ROUTE_GATE_TIMEOUT_MS, prefer: gateRoutePriority });
+          rows.push(...one.routes);
+          const row = one.routes[0];
+          const snap = await noSignupCapsSnapshot().catch(() => []);
+          if ((row && !row.ok && /403|capped|verification required|trial|daily cap/i.test(String(row.status || row.detail || '')))
+            || snap.some((r) => String(r.provider || '').toLowerCase() === provider && r.capped)) {
+            blockedProviders.add(provider);
+          }
+        }
+        if (keylessCandidates.length) {
+          const rest = await runRoutePrecheck(keylessCandidates, probeRoute, { perRouteMs: ROUTE_GATE_TIMEOUT_MS, prefer: gateRoutePriority });
+          rows.push(...rest.routes);
+        }
+        const passers = rows.filter((r) => r.ok).sort((a, b) => gateRoutePriority(a.model) - gateRoutePriority(b.model) || a.ms - b.ms);
+        const chosen = passers[0] || null;
+        return { ok: Boolean(chosen), chosen, passers, routes: rows, elapsedMs: 0 };
       };
       const recordGateRows = (phase, result) => {
         sliceMode[phase] = result.routes.map((r) => ({ name: r.name, ok: r.ok, sentinel: r.sentinel, ms: r.ms, status: r.status }));
@@ -18967,10 +18986,65 @@ async function main(workspaceOverride = null) {
               autoContinue: false,
               sliceMode: true,
             });
-            let testState = runSliceTestIfExists(slice, sliceBudget);
             const repairs = [];
             const fixers = [];
             const fixerAttempts = new Set();
+            let testState = { test: { ok: false, skipped: true, tests: 0, pass: 0, fail: 0 }, testOutput: '' };
+            // Round 39: parse-check every written slice file before the test
+            // runs. A parse error becomes a targeted single-file rewrite.
+            const parseCheckSliceFiles = async () => {
+              const filesToCheck = [...new Set([
+                ...(slice.files || []), slice.testFile, slice.sourceFile,
+                ...(slice.sourceFiles || []), ...(slice.testFiles || []), ...(slice.coveredTestFiles || []),
+              ].filter(Boolean))];
+              for (const rel of filesToCheck) {
+                if (!/\.(?:mjs|js|cjs)$/.test(rel)) continue;
+                const abs = path.join(root, rel);
+                if (!existsSync(abs)) continue;
+                const text = readFileSync(abs, 'utf8');
+                const error = await syntaxCheckText(abs, text);
+                if (error) return { file: rel, error };
+              }
+              return null;
+            };
+            for (let parseTry = 0; parseTry < 2; parseTry += 1) {
+              const bad = await parseCheckSliceFiles();
+              if (!bad) break;
+              const key = `parse-check:${bad.file}`;
+              if (fixerAttempts.has(key)) break;
+              fixerAttempts.add(key);
+              const lineM = String(bad.error).match(/:(\d+)(?::\d+)?\s*$/m) || String(bad.error).match(/:(\d+):\d+/);
+              const syntaxLine = /\.(?:mjs|js|cjs):(\d+)/.exec(String(bad.error));
+              const messageM = String(bad.error).match(/\b(?:SyntaxError|ReferenceError|TypeError):[^\n]*/);
+              const failure = {
+                kind: 'syntax', file: bad.file,
+                line: Number(syntaxLine?.[1] || lineM?.[1] || 1), column: 1,
+                message: messageM ? messageM[0] : 'SyntaxError',
+              };
+              messages.push({ role: 'user', content: buildSyntaxRewritePrompt({ slice, failure }) });
+              const budgetLeft = Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now()));
+              resetAbortSignalForSlice(budgetLeft);
+              sliceAnswer = await callSliceTurn({
+                deadlineMs: Math.min(sliceDeadline, overallDeadline),
+                buildBudgetMs: budgetLeft,
+                hardWallBudget: false,
+                abortSignal: oneShotCtl.signal,
+                autoContinue: false,
+                sliceMode: true,
+                subTurn: true,
+              });
+              const abs = path.join(root, bad.file);
+              const afterErr = existsSync(abs) ? await syntaxCheckText(abs, readFileSync(abs, 'utf8')) : 'missing after rewrite';
+              const fixer = {
+                name: 'parse-check', file: bad.file, before: 'parse failed',
+                after: afterErr ? 'parse failed' : 'parse passed', turnedGreen: !afterErr,
+                detail: failure.message, check: afterErr ? 'failed' : 'passed',
+              };
+              fixers.push(fixer);
+              console.error(C.dim('  ' + fixerLine(fixer)));
+              if (!afterErr) break;
+            }
+            testState = runSliceTestIfExists(slice, sliceBudget);
             const sourceLinesAdded = () => addedLinesForFiles(beforeFiles, workspaceSnapshots(root), slice.sourceFiles?.length ? slice.sourceFiles : [slice.sourceFile]);
             const specDefNow = () => {
               const nowFiles = workspaceSnapshots(root);
@@ -18983,7 +19057,7 @@ async function main(workspaceOverride = null) {
             // Round 33: deterministic pre-repair fixers run before any model
             // repair and after every failed independent test.
             const runFixers = async () => {
-              for (let guard = 0; guard < 6 && (!testState.test.ok || specDefNow().length); guard += 1) {
+              for (let guard = 0; guard < 12 && (!testState.test.ok || specDefNow().length); guard += 1) {
                 const budgetLeft = Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now());
                 if (budgetLeft <= 2000) break;
                 const testAbs = path.join(root, slice.testFile);
@@ -19009,6 +19083,46 @@ async function main(workspaceOverride = null) {
                   break;
                 }
                 if (runnerFixed) continue;
+                // Round 39: CommonJS require() in an ESM test file -> import.
+                let cjsFixed = false;
+                for (const tf of (slice.coveredTestFiles || [slice.testFile])) {
+                  const abs = path.join(root, tf);
+                  if (!existsSync(abs)) continue;
+                  const key = `cjs-require:${tf}`;
+                  if (fixerAttempts.has(key)) continue;
+                  const fix = fixCjsRequireText(readFileSync(abs, 'utf8'));
+                  if (!fix.changed) continue;
+                  fixerAttempts.add(key);
+                  writeFileSync(abs, fix.content, 'utf8');
+                  const chk = await syntaxCheckText(abs, fix.content);
+                  testState = runSliceTest(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
+                  const fixer = { name: 'cjs-require', file: tf, before: beforeLabel, after: testResultLabel(testState.test), turnedGreen: testState.test.ok && !specDefNow().length, detail: fix.detail, check: chk ? 'failed' : 'passed' };
+                  fixers.push(fixer);
+                  console.error(C.dim('  ' + fixerLine(fixer)));
+                  cjsFixed = true;
+                  break;
+                }
+                if (cjsFixed) continue;
+                // Round 39: missing node:test / node:assert imports.
+                let importsFixed = false;
+                for (const tf of (slice.coveredTestFiles || [slice.testFile])) {
+                  const abs = path.join(root, tf);
+                  if (!existsSync(abs)) continue;
+                  const key = `test-imports:${tf}`;
+                  if (fixerAttempts.has(key)) continue;
+                  const fix = fixMissingTestImportsText(readFileSync(abs, 'utf8'));
+                  if (!fix.changed) continue;
+                  fixerAttempts.add(key);
+                  writeFileSync(abs, fix.content, 'utf8');
+                  const chk = await syntaxCheckText(abs, fix.content);
+                  testState = runSliceTest(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
+                  const fixer = { name: 'test-imports', file: tf, before: beforeLabel, after: testResultLabel(testState.test), turnedGreen: testState.test.ok && !specDefNow().length, detail: fix.detail, check: chk ? 'failed' : 'passed' };
+                  fixers.push(fixer);
+                  console.error(C.dim('  ' + fixerLine(fixer)));
+                  importsFixed = true;
+                  break;
+                }
+                if (importsFixed) continue;
                 // README pins: write/repair only what the ask extracted;
                 // no pins -> leave missing honestly for the repair step.
                 if (slice.readmeFile && slice.files?.includes(slice.readmeFile) && !fixerAttempts.has('readme-pins')) {
@@ -19057,6 +19171,25 @@ async function main(workspaceOverride = null) {
                       const chk = spawnSync(process.execPath, ['--check', testAbs], { cwd: root, encoding: 'utf8' });
                       testState = runSliceTest(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
                       const fixer = { name: 'assert-import', file: slice.testFile, before: beforeLabel, after: testResultLabel(testState.test), turnedGreen: testState.test.ok, detail: fix.detail, check: chk.status === 0 ? 'passed' : 'failed' };
+                      fixers.push(fixer);
+                      console.error(C.dim('  ' + fixerLine(fixer)));
+                      continue;
+                    }
+                  }
+                }
+                // Round 39: "not found" assertion mismatch or missing export name -> real output/export.
+                if (existsSync(testAbs) && /not found|does not provide an export named|export named/i.test(`${failure.message} ${failure.expected || ''} ${failure.actual || ''} ${failure.testName || ''}`)) {
+                  const key = `not-found-assertion:${failure.line}:${failure.message}`;
+                  if (!fixerAttempts.has(key)) {
+                    fixerAttempts.add(key);
+                    let sourceText = '';
+                    try { if (existsSync(sourceAbs)) sourceText = readFileSync(sourceAbs, 'utf8'); } catch { /* source optional */ }
+                    const fix = fixNotFoundAssertionText(readFileSync(testAbs, 'utf8'), failure, { root, testFile: slice.testFile, sourceText });
+                    if (fix.changed) {
+                      writeFileSync(testAbs, fix.content, 'utf8');
+                      const chk = await syntaxCheckText(testAbs, fix.content);
+                      testState = runSliceTest(slice, Math.max(1000, Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now())));
+                      const fixer = { name: 'not-found-assertion', file: slice.testFile, before: beforeLabel, after: testResultLabel(testState.test), turnedGreen: testState.test.ok && !specDefNow().length, detail: fix.detail, check: chk ? 'failed' : 'passed' };
                       fixers.push(fixer);
                       console.error(C.dim('  ' + fixerLine(fixer)));
                       continue;
@@ -19127,7 +19260,16 @@ async function main(workspaceOverride = null) {
                 repairAttempt += 1;
                 attempt = repairAttempt;
                 failure = parseSliceTestFailure(testState.testOutput, { testFile: slice.testFile, root });
-                promptContent = buildRepairPrompt({ slice, failure, attempt, maxAttempts: MAX_REPAIR_STEPS });
+                let failingContent = null;
+                const failRel = failure.file && !failure.file.startsWith('..') ? failure.file : slice.testFile;
+                const failAbs = path.join(root, failRel);
+                if (failRel && existsSync(failAbs)) {
+                  try { failingContent = readFileSync(failAbs, 'utf8'); } catch { /* send map only */ }
+                }
+                promptContent = buildRepairPrompt({
+                  slice, failure, attempt, maxAttempts: MAX_REPAIR_STEPS,
+                  fileContent: failingContent, repoMap: buildRepoMap(root),
+                });
               }
               const defs = specDefNow();
               messages.push({ role: 'user', content: promptContent
