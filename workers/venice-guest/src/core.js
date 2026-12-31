@@ -225,7 +225,7 @@ export function createVeniceGuestCore({
     // composer never cleared, twice). insertText drives the same
     // input pipeline as typing, so controlled state actually lands.
     let filled = null;
-    if (typeof page.keyboard?.insertText === "function") {
+    if (typeof page.type === "function" || typeof page.keyboard?.type === "function" || typeof page.keyboard?.insertText === "function") {
       const focused = await page.evaluate(() => {
         const el = document.querySelector("textarea, [contenteditable], input[type=text]");
         if (!el) return false;
@@ -234,7 +234,10 @@ export function createVeniceGuestCore({
         return true;
       }).catch(() => false);
       if (focused) {
-        await page.keyboard.insertText(prompt).catch(() => {});
+        // page.type works on Cloudflare puppeteer; insertText
+        // silently leaves the composer empty there (live debugFill).
+        try { await page.type("textarea, [contenteditable], input[type=text]", prompt); }
+        catch { try { await page.keyboard.type(prompt); } catch { await page.keyboard.insertText(prompt).catch(() => {}); } }
         filled = await page.evaluate((text) => {
           const el = document.querySelector("textarea, [contenteditable], input[type=text]");
           const value = el ? ("value" in el ? el.value : (el.innerText || el.textContent || "")) : "";
