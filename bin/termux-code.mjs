@@ -39,7 +39,7 @@ import { createStreamGate } from '../lib/stream-gate.mjs';
 import { createOutageSurvivor, outageEligibleTask, isOutageFailure, OUTAGE_NARRATION_TICK_MS, FAST_TASK_OUTAGE_BASE_DELAY_MS, FAST_TASK_OUTAGE_MAX_DELAY_MS } from '../lib/outage.mjs';
 import { runHookwatchSelfCheck } from '../lib/staged-selfcheck.mjs';
 import { resolveBuildBudgetMs, buildBudgetLabel, waitForBuildBudget, proofReserveMsFor, shiftDeadlineForProviderWait } from '../lib/build-budget.mjs';
-import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, fixCjsRequireText, fixMissingTestImportsText, fixNotFoundAssertionText, buildRepoMap, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines, reconcileCountedLines, countedLinesLines, fixTestRunnerText, buildReadmeContent, repairReadmeContent, sliceSpecDeficiencies, sliceFinalAnswer, applySliceRunConclusion, SLICE_STEP_FIRST_BYTE_MS, createGateRouteState, pickGateRoute, recordGateStepFailure, recordGateStepOutcome, sliceStepLine, sliceResumeLine, buildSliceResumePrompt, guidedPlanLines, sliceStateDigest, sliceVerifyReserveMs, gateRoutePriority } from '../lib/slices.mjs';
+import { buildSlicePlan, resolveSliceBudgets, sliceStartLine, sliceMsLabel, workspaceSnapshots, addedLinesBetween, addedLinesForFiles, changedFilesBetween, parseTestOutput, parseTestFailure as parseSliceTestFailure, buildRepairPrompt, repairLine, fixAssertImportText, fixCjsRequireText, fixMissingTestImportsText, fixNotFoundAssertionText, buildRepoMap, extractModuleExports, buildSmokeTestContent, buildSyntaxRewritePrompt, fixerLine, testResultLabel, slicesSummaryLines, reconcileCountedLines, countedLinesLines, fixTestRunnerText, buildReadmeContent, repairReadmeContent, sliceSpecDeficiencies, sliceFinalAnswer, applySliceRunConclusion, SLICE_STEP_FIRST_BYTE_MS, createGateRouteState, gateWidenPlan, pickGateRoute, recordGateStepFailure, recordGateStepOutcome, sliceStepLine, sliceResumeLine, buildSliceResumePrompt, guidedPlanLines, sliceStateDigest, sliceVerifyReserveMs, gateRoutePriority } from '../lib/slices.mjs';
 import { gateCandidateAllowed } from '../lib/route-precheck.mjs';
 import { acquireLiveTaskLock } from '../lib/live-task-priority.mjs';
 import { readBuildState, writeBuildState, makeBuildState, buildStateResumeNote, buildStateProgressLine, reconcileBuildStateAfterRewind } from '../lib/build-state.mjs';
@@ -1011,8 +1011,19 @@ async function handleSecretCommand(input) {
     if (extra.length) {
       console.log(C.amber('  Do not type the value on the command line — it lands in history. It was not stored; enter it at the hidden prompt instead.'));
     }
-    if (!(await ensureVaultOpen())) { console.log(''); return true; }
-    const value = await hiddenPrompt(`  Value for ${name} (hidden): `);
+    // Pause the REPL reader BEFORE opening the vault: a secret typed
+    // ahead (or pasted with the command) while the vault opens must
+    // land in the hidden prompt, never in the queued-chat reader
+    // where it would be sent to a model as a prompt (live suite
+    // 2026-12-31: typed-ahead vault value ran as a task).
+    vaultRl?.pause?.();
+    let value;
+    try {
+      if (!(await ensureVaultOpen())) { console.log(''); return true; }
+      value = await hiddenPrompt(`  Value for ${name} (hidden): `);
+    } finally {
+      vaultRl?.resume?.();
+    }
     if (!value) { console.log(C.dim('  Nothing stored.') + '\n'); return true; }
     const kind = detectSecrets(value).found[0]?.kind || 'secret';
     await vault().set(name, value, kind);
@@ -1442,6 +1453,7 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     swarm: opts.viaGateway ? undefined : opts.swarm,
     taskKind: opts.taskKind,
     sessionBadModels,
+    excludeRoutes: opts.excludeRoutes,
     maxAttempts: opts.maxAttempts,
     // Sticky model pin scope (owner fix list): one pin per file or task.
     scope: opts.scope || (opts.taskKind === 'internal' ? 'task:internal' : 'task'),
@@ -16632,7 +16644,14 @@ async function main(workspaceOverride = null) {
       pool = pool.filter((m) => isStrictUncensoredModel(m));
       if (isStrictUncensoredModel(primary) && !pool.some((m) => sameModel(m, primary))) pool = [primary, ...pool];
     }
-    const sliceLeaseAll = !internal && msgs === messages && Array.isArray(activeSliceRoutes) && activeSliceRoutes.length ? activeSliceRoutes : null;
+    // Widened gate walk runs the NORMAL pool: it must not re-restrict
+    // to the slice lease (that re-walked the just-failed gate route
+    // only, live 2026-12-31), and it excludes routes that just
+    // failed this step.
+    const widenedWalk = narrationOpts?.sliceRoutePicked?.widened === true;
+    const widenExcludeRoutes = widenedWalk && Array.isArray(narrationOpts?.sliceRoutePicked?.excludeRoutes)
+      ? narrationOpts.sliceRoutePicked.excludeRoutes : [];
+    const sliceLeaseAll = !widenedWalk && !internal && msgs === messages && Array.isArray(activeSliceRoutes) && activeSliceRoutes.length ? activeSliceRoutes : null;
     // Lease routes that capped/503'd are parked for the slice: seat the
     // first unparked lease route, never re-hit the dead lead on repair.
     // All parked = honest capped stop, no provider call at all.
@@ -16647,6 +16666,11 @@ async function main(workspaceOverride = null) {
       throw err;
     }
     if (sliceLease) { pool = sliceLease; primary = sliceLease[0]; }
+    if (widenExcludeRoutes.length) {
+      const excluded = new Set(widenExcludeRoutes);
+      pool = pool.filter((m) => !excluded.has(`${m.provider}/${m.id}`));
+      if (excluded.has(`${primary?.provider}/${primary?.id}`) && pool.length) primary = pool[0];
+    }
     let chain = primary === model || pool.some((m) => sameModel(m, primary)) ? pool : [primary, ...pool];
     const finishAutoCall = (promise) => Promise.resolve(promise).catch((err) => {
       if (autoMode) {
@@ -16794,6 +16818,7 @@ async function main(workspaceOverride = null) {
     // turn-scoped mark, reset only on a new user turn).
     chainOpts.guestAttempted = narrationOpts?.guestAttempted;
     chainOpts.routeHealth = sessionRouteHealth;
+    if (widenExcludeRoutes.length) chainOpts.excludeRoutes = widenExcludeRoutes;
     chainOpts.swarmHealth = sessionSwarmHealth;
     // Fast-route preference for every task, subagent, repair and money
     // call (owner brief 2026-12-28): rank healthy routes by live-measured
@@ -17144,16 +17169,17 @@ async function main(workspaceOverride = null) {
           // Fail over within the same step to the next gate route.
         }
       }
-      if (!gate.widened) {
-        gate.widened = true;
-        console.error(C.dim('  [gate] gate lease exhausted/parked; widening to the normal route pool for this step'));
-        try {
-          return await completeFor(msgs, null, toolScope, { ...(narrationOpts || {}), sliceRoutePicked: { widened: true } });
-        } catch (err) {
-          throw lastErr || err;
-        }
+      // Widen PER STEP (each completeFor call), never once per
+      // slice: a later repair/resume step gets its own widened walk
+      // over the normal pool, excluding gate routes that just
+      // failed this step so it does not re-walk them only.
+      const widen = gateWidenPlan(gate, tried);
+      console.error(C.dim(`  [gate] gate lease exhausted/parked; widening to the normal route pool for this step${widen.excludeRoutes.length ? ` (excluding just-failed ${widen.excludeRoutes.join(', ')})` : ''}`));
+      try {
+        return await completeFor(msgs, null, toolScope, { ...(narrationOpts || {}), sliceRoutePicked: { widened: true, excludeRoutes: widen.excludeRoutes } });
+      } catch (err) {
+        throw lastErr || err;
       }
-      throw lastErr || Object.assign(new Error('no gate-passing route left and widened pool unavailable'), { code: 'SLICE_NO_ROUTE' });
     }
     // A staged file step gets one bounded provider wait, not the whole task
     // provider window: a busy queue must fail fast and let the next step retry.
@@ -19352,7 +19378,9 @@ async function main(workspaceOverride = null) {
             for (let guard = 0; (!testState.test.ok || specDefNow().length) && guard < 32; guard += 1) {
               const budgetLeft = Math.min(sliceDeadline - Date.now(), overallDeadline - Date.now());
               if (budgetLeft <= 2000) break;
-              if (!pickGateRoute(sliceGate.routes)) break;
+              // No live gate route does not end repair: completeFor
+              // widens per step to the normal pool (excluding the
+              // just-failed/dropped gate routes for that walk).
               // Parked lease widens in completeFor; repair continues on the normal pool.
               const isResume = Boolean(pendingResume);
               if (!isResume && repairAttempt >= MAX_REPAIR_STEPS) break;
