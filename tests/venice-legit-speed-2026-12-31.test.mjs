@@ -75,8 +75,8 @@ test('health: limits() cached across GETs, age + warm state reported', async () 
     browserLimits: async () => { limitCalls += 1; return { usedBrowserTimeSeconds: 9.168, allowedBrowserAcquisitions: 1 }; },
     timing,
   });
-  const a = await (await core.fetch(new Request('https://worker.test/'))).json();
-  const b = await (await core.fetch(new Request('https://worker.test/'))).json();
+  const a = await (await core.fetch(new Request('https://worker.test/?limits=1'))).json();
+  const b = await (await core.fetch(new Request('https://worker.test/?limits=1'))).json();
   assert.equal(limitCalls, 1, 'second GET must hit the limits cache, not puppeteer.limits()');
   assert.equal(a.browserLimits.usedBrowserTimeSeconds, 9.168);
   assert.equal(typeof b.browserLimitsAgeMs, 'number');

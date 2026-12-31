@@ -38,7 +38,7 @@ export function probePlan(now = Date.now()) {
 }
 
 async function getLimits() {
-  const res = await fetch(ENDPOINT, { headers: { Accept: 'application/json', 'User-Agent': UA } });
+  const res = await fetch(`${ENDPOINT}?limits=1`, { headers: { Accept: 'application/json', 'User-Agent': UA } });
   const data = await res.json().catch(() => null);
   return { status: res.status, data };
 }

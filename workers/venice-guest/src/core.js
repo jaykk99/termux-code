@@ -798,7 +798,8 @@ export function createVeniceGuestCore({
     if (request.method === "GET") {
       // puppeteer.limits() spends no browser time and names the exact
       // launch blocker (daily minutes vs concurrent vs acquisition).
-      const limits = await cachedLimits(env);
+      const wantLimits = new URL(request.url).searchParams.get('limits') === '1';
+      const limits = wantLimits ? await cachedLimits(env) : limitsCache;
       return json({
         ok: true,
         service: "venice-guest",
