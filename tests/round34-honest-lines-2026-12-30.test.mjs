@@ -76,7 +76,7 @@ test('round34: route pre-check reports real codes and exits when every route is 
   assert.equal(out.ok, false);
   assert.ok(elapsed < 1000, 'bounded pre-check returns fast');
   assert.ok(elapsed <= ROUTE_GATE_TIMEOUT_MS);
-  const lines = routePrecheckLines(out);
+  const lines = routePrecheckLines(out, { verbose: true });
   assert.equal(lines[0], 'All routes unavailable:');
   assert.match(lines.join('\n'), /abliteratedai\/deepseek-v4\.1-flash-abliterated · status HTTP 403: .*trial_verification_required.* · \d+ms · sentinel no/);
   assert.match(lines.join('\n'), /apiaifree\/free-ai · status .*429.* · \d+ms · sentinel no/);
@@ -95,7 +95,7 @@ test('round34: route pre-check uses and prints an answering route', async () => 
   assert.equal(out.ok, true);
   assert.equal(out.chosen.name, 'inferway/qwen');
   assert.equal(out.chosen.sentinel, true);
-  const lines = routePrecheckLines(out);
+  const lines = routePrecheckLines(out, { verbose: true });
   assert.match(lines.join('\n'), /Route gate: use inferway\/qwen/);
   assert.match(lines.join('\n'), /ovh\/deepseek · status .*429.*sentinel no/);
   assert.match(lines.join('\n'), /inferway\/qwen · status 200 · \d+ms · sentinel yes/);
