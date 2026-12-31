@@ -54,6 +54,15 @@ export function createVeniceGuestCore({
   const HEARTBEAT_MS = timing.heartbeatMs ?? 10000;
   let callCount = 0;
   let rotationCount = 0;
+  // Automatic model rotation is per successful reply, not per attempt.
+  // This is isolate-local state: a cold Worker isolate starts a fresh batch.
+  const modelRotateEvery = Math.max(1, Number(timing.modelRotateEvery) || 8);
+  const modelRotation = {
+    activeModelId: DEFAULT_MODEL_ID,
+    activeBatchCount: 0,
+    successfulByModel: Object.fromEntries(modelList().map((item) => [item.id, 0])),
+    switches: 0,
+  };
   let guestCapUntil = 0;
   let currentBrowser = null;
   let currentPage = null;
@@ -804,6 +813,26 @@ export function createVeniceGuestCore({
     return { limits, limitsAgeMs: limitsCache ? now() - limitsCache.at : null };
   }
 
+  function chooseRequestModel(body, requestedModelId) {
+    // pinned:true is the explicit opt-out for one-model-only calls.
+    if (body?.pinned === true) return modelMeta(requestedModelId);
+    return modelMeta(modelRotation.activeModelId) || modelMeta(DEFAULT_MODEL_ID);
+  }
+
+  function recordSuccessfulModel(model) {
+    modelRotation.successfulByModel[model.id] = (modelRotation.successfulByModel[model.id] || 0) + 1;
+    modelRotation.activeBatchCount += 1;
+    if (modelRotation.activeBatchCount >= modelRotateEvery) {
+      const models = modelList();
+      const index = models.findIndex((item) => item.id === model.id);
+      const next = models[(index + 1) % models.length];
+      modelRotation.activeModelId = next.id;
+      modelRotation.activeBatchCount = 0;
+      modelRotation.switches += 1;
+      rotationCount += 1;
+    }
+  }
+
   async function attemptWithoutCapRotation(env, model, prompt, onDelta, onStatus = null) {
     const result = await runCall(env, model, prompt, onDelta, onStatus);
     if (result.capped) {
@@ -819,7 +848,7 @@ export function createVeniceGuestCore({
     try { body = await request.json(); } catch { body = {}; }
     const modelId = resolveModelId(body.model);
     if (!modelId) return json({ ok: false, error: "unsupported model", models: modelList() }, 400);
-    const model = modelMeta(modelId);
+    const requestedModel = modelMeta(modelId);
     const prompt = String(body.prompt || "").slice(0, MAX_PROMPT_CHARS);
     const wantPrewarm = body.prewarm === true && !prompt;
     if (!prompt && !wantPrewarm) return json({ ok: false, error: "prompt required" }, 400);
@@ -868,12 +897,13 @@ export function createVeniceGuestCore({
       const writer = stream.writable.getWriter();
       const enc = new TextEncoder();
       const send = (obj) => writer.write(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)).catch(() => {});
-      void send({ status: "queued", queueDepth, model: modelId });
+      void send({ status: "queued", queueDepth, model: body?.pinned === true ? modelId : "auto-rotate" });
       const heartbeat = setInterval(() => { void send({ status: "heartbeat", type: "progress", line: "Still working: Venice guest is answering, no silent wait.", waitedMs: now() - queuedAt, elapsedMs: now() - queuedAt }); }, HEARTBEAT_MS);
       heartbeat?.unref?.();
       const done = (async () => {
         try {
           await queue;
+          const model = chooseRequestModel(body, modelId);
           callCount += 1;
           const result = await attemptWithoutCapRotation(env, model, prompt,
             (delta) => { void send({ delta }); },
@@ -889,7 +919,8 @@ export function createVeniceGuestCore({
           } else if (!result.ok) {
             await send({ ok: false, error: result.error, retryable: true, model: modelId, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs });
           } else {
-            await send({ ok: true, done: true, text: result.text, model: modelId, callCount, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null });
+            recordSuccessfulModel(model);
+            await send({ ok: true, done: true, text: result.text, model: model.id, callCount, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null, modelRotation: rotationSnapshot() });
           }
         } catch (err) {
           const f = failureResponse(err, body);
@@ -909,13 +940,14 @@ export function createVeniceGuestCore({
     const job = queue.then(async () => {
       if (wantPrewarm) {
         try {
-          const phases = await runPrewarm(env, model);
+          const phases = await runPrewarm(env, requestedModel);
           return json({ ok: true, prewarm: true, model: modelId, callCount, phases });
         } catch (err) {
           const f = failureResponse(err, body);
           return new Response(JSON.stringify(f.payload), { status: f.status, headers: f.headers });
         }
       }
+      const model = chooseRequestModel(body, modelId);
       callCount += 1;
       const started = now();
       try {
@@ -937,9 +969,11 @@ export function createVeniceGuestCore({
             ...(body?.pinned === true ? { pinned: true } : {}),
           }, 502);
         }
+        recordSuccessfulModel(model);
         return json({
-          ok: true, text: result.text, model: modelId, callCount,
+          ok: true, text: result.text, model: model.id, callCount,
           ttftMs: result.ttftMs, elapsedMs: result.elapsedMs ?? (now() - started), phases: result.phases || null,
+          modelRotation: rotationSnapshot(),
         });
       } catch (err) {
         const f = failureResponse(err, body);
@@ -966,6 +1000,7 @@ export function createVeniceGuestCore({
         capStrategy: "park-on-cap",
         capParkMs: Math.max(0, guestCapUntil - now()),
         rotations: rotationCount,
+        modelRotation: rotationSnapshot(),
         callCount,
         queueDepth,
         serialized: true,
@@ -1003,9 +1038,23 @@ export function createVeniceGuestCore({
     return handlePost(request, env);
   }
 
+  function rotationSnapshot() {
+    return {
+      enabled: true,
+      everySuccessfulReplies: modelRotateEvery,
+      activeModelId: modelRotation.activeModelId,
+      successfulInCurrentBatch: modelRotation.activeBatchCount,
+      remainingInCurrentBatch: Math.max(0, modelRotateEvery - modelRotation.activeBatchCount),
+      successfulByModel: { ...modelRotation.successfulByModel },
+      switches: modelRotation.switches,
+      persistence: "worker-isolate-memory; resets when Cloudflare starts a new isolate",
+    };
+  }
+
   function health() {
     return {
       capStrategy: "park-on-cap",
+      modelRotation: rotationSnapshot(),
       capParkMs: Math.max(0, guestCapUntil - now()),
       rotations: rotationCount,
       callCount,
