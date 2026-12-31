@@ -1,0 +1,25 @@
+name: live keyless DeepSeek guest smoke
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  deepseek:
+    if: github.head_ref == 'smoke/deepseek-guest-live-2026-12-29'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked project dependencies
+        run: npm ci
+      - name: Send one pinned, anonymous DeepSeek request
+        run: node scripts/smoke-deepseek-guest.mjs
