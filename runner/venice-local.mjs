@@ -568,111 +568,70 @@ const pool = new IdentityPool();
 
 // ─── venice calls ────────────────────────────────────────────────────────────
 async function chatOnce(ident, { messages, prompt, model }) {
-  // Always build the full task from the complete messages array so a rotated
-  // identity (new quota) still sees the entire original request / history.
-  let text = '';
-  if (Array.isArray(messages) && messages.length) {
-    text = messages
-      .map((m) => {
-        const role = m.role || 'user';
-        const c = typeof m.content === 'string' ? m.content : (Array.isArray(m.content) ? m.content.map(x => x.text || x).join('') : '');
-        return role === 'system' ? `System: ${c}` : role === 'assistant' ? `Assistant: ${c}` : c;
-      })
-      .filter(Boolean)
-      .join('\n\n')
-      .slice(0, 8000);
+  // Prefer a direct API call from the page context (has cookies, no CORS).
+  // Fall back to the UI path only if the API call fails.
+  const payload = {
+    model: model || 'deepseek-v4-1-flash-uncensored',
+    messages: messages && messages.length ? messages : [{ role: 'user', content: prompt || '' }],
+    stream: false,
+  };
+  const api = await pageFetch(ident, CFG.apiPath + '/chat/completions', {
+    method: 'POST',
+    body: payload,
+  }).catch(() => null);
+  if (api && api.status === 200 && api.text) {
+    try {
+      const j = JSON.parse(api.text);
+      const content = j?.choices?.[0]?.message?.content || j?.text || '';
+      if (content.trim()) return { status: 200, text: content.trim() };
+    } catch {}
   }
-  if (!text && prompt) text = String(prompt).slice(0, 8000);
+  // API path failed — fall back to UI interaction
+  const text = prompt || (messages || []).filter(m => m.role === 'user').map(m => m.content).join('\n').slice(0, 4000);
   if (!text) return { status: 400, text: 'empty prompt' };
-
   const page = ident.page;
-  // Ensure we're on the classic chat page
   if (!page.url().includes('/chat')) {
     await page.goto('https://venice.ai/chat/classic', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
     await sleep(2000);
   }
-  // Wait for composer with retries
   let hasBox = false;
-  for (let i = 0; i < 8 && !hasBox; i++) {
-    await page.waitForSelector('textarea, [contenteditable], input[type=text]', { timeout: 3000 }).catch(() => null);
-    hasBox = await page.evaluate(() => !!document.querySelector('textarea, [contenteditable], input[type=text]'));
-    if (!hasBox) await sleep(1000);
+  for (let i = 0; i < 6 && !hasBox; i++) {
+    await page.waitForSelector('textarea, [contenteditable]', { timeout: 3000 }).catch(() => null);
+    hasBox = await page.evaluate(() => !!document.querySelector('textarea, [contenteditable]'));
+    if (!hasBox) await sleep(800);
   }
-  dbg(`#${ident.id} hasBox=${hasBox}`);
-  if (!hasBox) {
-    log(`#${ident.id} composer missing — rotating`);
-    return { status: 502, text: 'composer not found' };
-  }
-
-  // Type the prompt
-  await page.click('textarea, [contenteditable], input[type=text]').catch(() => {});
+  if (!hasBox) return { status: 502, text: 'composer not found' };
+  await page.click('textarea, [contenteditable]').catch(() => {});
   await page.evaluate(() => {
-    const el = document.querySelector('textarea, [contenteditable], input[type=text]');
+    const el = document.querySelector('textarea, [contenteditable]');
     if (el) { if ('value' in el) el.value = ''; else el.textContent = ''; }
   }).catch(() => {});
-  await page.type('textarea, [contenteditable], input[type=text]', text, { delay: 15 }).catch(() => {});
-  await sleep(400);
-
-  // Click submit
+  await page.type('textarea, [contenteditable]', text, { delay: 10 }).catch(() => {});
+  await sleep(300);
   const clicked = await page.evaluate(() => {
     const btns = [...document.querySelectorAll('button')];
     const send = btns.find(b => /submit|send/i.test(b.textContent || b.getAttribute('aria-label') || b.title || ''));
     if (send) { send.click(); return true; }
     return false;
   });
-  dbg(`#${ident.id} clicked=${clicked}`);
-  if (!clicked) {
-    log(`#${ident.id} submit missing — rotating`);
-    return { status: 502, text: 'submit button not found' };
-  }
-
-  // Wait for reply. Keep this under the outer request timeout so a slow
-  // identity can be discarded and the full task retried on a fresh one.
-  const deadline = Date.now() + 25000;
+  if (!clicked) return { status: 502, text: 'submit button not found' };
+  const deadline = Date.now() + 20000;
   let reply = '';
   while (Date.now() < deadline) {
-    await sleep(800);
+    await sleep(600);
     const body = await page.evaluate(() => document.body.innerText).catch(() => '');
-    if (/couldn't be sent|check your signal|network error/i.test(body)) {
-      return { status: 502, text: 'send failed (network)' };
-    }
-    if (/daily limit|out of credits|insufficient credits/i.test(body)) {
-      return { status: 429, text: 'guest cap' };
-    }
-    // Extract reply: anchor after last prompt line, drop chrome/timing
+    if (/daily limit|out of credits/i.test(body)) return { status: 429, text: 'guest cap' };
     const lines = body.split('\n');
-    const lastPrompt = text.split('\n').map(l => l.trim()).filter(Boolean).pop() || text;
+    const last = text.split('\n').pop().trim();
     let start = -1;
     for (let i = lines.length - 1; i >= 0; i--) {
-      if (lines[i].trim() === lastPrompt) { start = i; break; }
+      if (lines[i].trim() === last) { start = i; break; }
     }
     const after = start === -1 ? [] : lines.slice(start + 1);
-    const chrome = new Set(['Get Pro Access','Ask anything privately...','Sub-agent','Use Classic Chat','Credit Sale','Up to 50% off','Invite & Earn $10','Venice Guest','Search','Agentic Chat','Studio','New','Discover','Minds','More','Folders','Chats','Classic Chat','Try Agentic Chat','New chat','Copy','Share','Retry','Auto','Venice','DeepSeek','GLM']);
-    const kept = [];
-    for (const line of after) {
-      const t = line.trim();
-      if (!t) continue;
-      if (chrome.has(t)) continue;
-      if (t === lastPrompt) continue;
-      if (/^\d+(?:\.\d+)?s$/.test(t)) continue;
-      if (/^(?:Thinking|Working|Generating)/.test(t)) continue;
-      if (/^Thought Process/i.test(t)) continue;
-      if (/^Worked for /.test(t)) continue;
-      kept.push(t);
-    }
-    if (kept.length) {
-      reply = kept.join('\n').trim();
-      // Accept any non-empty reply that is not the prompt itself.
-      // Do not require it to be different from every line — the model
-      // may echo part of the prompt.
-      if (reply && reply.length > 0 && reply !== text.trim()) break;
-    }
+    const kept = after.map(l => l.trim()).filter(t => t && t !== last && !/^\d+(?:\.\d+)?s$/.test(t) && !/^(Thinking|Working|Generating)/.test(t));
+    if (kept.length) { reply = kept.join('\n').trim(); if (reply) break; }
   }
-  dbg(`#${ident.id} reply=${reply.slice(0,60)}`);
-  if (!reply) {
-    log(`#${ident.id} no reply in time — rotating`);
-    return { status: 504, text: 'no reply' };
-  }
+  if (!reply) return { status: 504, text: 'no reply' };
   return { status: 200, text: reply };
 }
 
