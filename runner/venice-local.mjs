@@ -494,7 +494,7 @@ async function runWithIdentity(fn) {
 }
 
 // ─── models ──────────────────────────────────────────────────────────────────
-const FALLBACK_MODELS = ['venice-uncensored', 'llama-3.3-70b', 'qwen3-235b-a22b', 'deepseek-v3.2', 'mistral-small-3-2-24b'];
+const FALLBACK_MODELS = ['deepseek-v4-1-flash-uncensored', 'glm-5-3-flash-uncensored', 'venice-uncensored-1-2', 'deepseek-v3.2', 'mistral-small-3-2-24b-instruct'];
 let modelCache = { at: 0, ids: FALLBACK_MODELS };
 
 async function models() {
@@ -630,7 +630,7 @@ const server = http.createServer(async (req, res) => {
       const probe = await runWithIdentity(async (ident) => {
         const auth = await authFor(ident);
         if (!auth) return { status: 401, text: 'no credential' };
-        const out = await complete(ident, { messages: [{ role: 'user', content: 'Reply with OK.' }], prompt: 'Reply with OK.', model: 'venice-uncensored' });
+        const out = await complete(ident, { messages: [{ role: 'user', content: 'Reply with OK.' }], prompt: 'Reply with OK.', model: 'deepseek-v4-1-flash-uncensored' });
         return { ...out, source: auth.source };
       }).catch((e) => ({ status: 500, text: e.message }));
       return json(res, 200, { chromium: process.env.PUPPETEER_EXECUTABLE_PATH || 'bundled', probe, stats: pool.stats() });
