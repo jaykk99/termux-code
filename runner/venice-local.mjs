@@ -648,7 +648,7 @@ const shutdown = async () => { log('shutting down'); server.close(); await pool.
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
-await pool.start();
+pool.refill();
 server.listen(CFG.port, CFG.host, () => {
   log(`venice-local on http://${CFG.host}:${CFG.port} — pool ${CFG.pool}, learned cap ${capLimit()}, ${CFG.key ? 'key mode' : 'guest mode'}`);
   log(`export VENICE_WORKER_URLS="http://${CFG.host}:${CFG.port}"`);
