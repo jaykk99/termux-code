@@ -312,7 +312,7 @@ test('reliability: queued sibling parks in-queue after first call caps, no secon
     assert.ok(first.phases, 'capped mid-call response carries phase timing');
     assert.equal(second.parked, true);
     assert.equal(second.pinned, true);
-    assert.equal(second.retryAfterMs, 900000);
+    assert.ok(second.retryAfterMs > 900000, 'parked until UTC reset, not 15 min');
     assert.equal(launches, 1, 'queued sibling must not launch a fresh browser into the cap');
     assert.equal(core.health().callCount, 1, 'parked sibling is not counted as a call');
     assert.equal(core.health().queueDepth, 0);
@@ -387,53 +387,16 @@ test('reliability: GET advertises non-rotation reliability shape and queue depth
 });
 
 
-test('automatic rotation gives eight successful DeepSeek replies then eight GLM replies', async () => {
-  const core = createVeniceGuestCore({
-    launchBrowser: async () => fakeBrowser(),
-    timing: { ...fastTiming, modelRotateEvery: 8 },
-    sleep: async () => {},
-  });
-  const req = (extra = {}) => core.fetch(new Request('https://worker.test/', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ prompt, ...extra }),
-  }));
-  const firstBatch = [];
-  for (let i = 0; i < 8; i += 1) {
-    const body = await (await req()).json();
-    assert.equal(body.ok, true);
-    firstBatch.push(body.model);
+test('no model rotation: unpinned calls use exactly the requested model', async () => {
+  const core = createVeniceGuestCore({ launchBrowser: async () => fakeBrowser(), timing: fastTiming, sleep: async () => {} });
+  for (let i = 0; i < 3; i += 1) {
+    const body = await (await core.fetch(new Request('https://worker.test/', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'olafangensan-glm-4.7-flash-heretic', prompt }),
+    }))).json();
+    assert.equal(body.model, 'olafangensan-glm-4.7-flash-heretic');
+    assert.equal(body.modelRotation, undefined);
   }
-  assert.ok(firstBatch.every((id) => id === 'deepseek-v4-1-flash-uncensored'));
-  const healthAfterDeepSeek = core.health();
-  assert.equal(healthAfterDeepSeek.modelRotation.activeModelId, 'olafangensan-glm-4.7-flash-heretic');
-  assert.equal(healthAfterDeepSeek.modelRotation.remainingInCurrentBatch, 8);
-
-  const secondBatch = [];
-  for (let i = 0; i < 8; i += 1) {
-    const body = await (await req()).json();
-    assert.equal(body.ok, true);
-    secondBatch.push(body.model);
-  }
-  assert.ok(secondBatch.every((id) => id === 'olafangensan-glm-4.7-flash-heretic'));
-  assert.equal(core.health().modelRotation.activeModelId, 'deepseek-v4-1-flash-uncensored');
-  assert.equal(core.health().modelRotation.successfulByModel['deepseek-v4-1-flash-uncensored'], 8);
-  assert.equal(core.health().modelRotation.successfulByModel['olafangensan-glm-4.7-flash-heretic'], 8);
-});
-
-test('pinned model calls bypass automatic rotation and do not consume its batch', async () => {
-  const core = createVeniceGuestCore({
-    launchBrowser: async () => fakeBrowser(),
-    timing: { ...fastTiming, modelRotateEvery: 8 },
-    sleep: async () => {},
-  });
-  const req = (extra) => core.fetch(new Request('https://worker.test/', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ prompt, ...extra }),
-  }));
-  const pinned = await (await req({ model: 'olafangensan-glm-4.7-flash-heretic', pinned: true })).json();
-  assert.equal(pinned.model, 'olafangensan-glm-4.7-flash-heretic');
-  assert.equal(core.health().modelRotation.activeModelId, 'deepseek-v4-1-flash-uncensored');
-  assert.equal(core.health().modelRotation.successfulInCurrentBatch, 0);
+  assert.equal(core.health().modelRotation, undefined);
+  assert.equal(core.health().rotations, undefined);
 });

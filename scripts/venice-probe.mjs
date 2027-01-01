@@ -14,9 +14,11 @@
  *   node scripts/venice-probe.mjs --live    # spend <=3 guest replies
  * Endpoint: VENICE_GUEST_ENDPOINT or the baked-in Worker URL.
  */
+import { recordVeniceGuestState, readVeniceGuestState, veniceGuestRemaining } from '../lib/venice-guest.mjs';
+
 const ENDPOINT = (process.env.VENICE_GUEST_ENDPOINT
   || 'https://venice-guest.jayomer1234.workers.dev').replace(/\/$/, '');
-const RESET_AT = Date.UTC(2026, 11, 31, 0, 0, 0);
+const RESET_AT = (() => { const d = new Date(); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); })();
 const MAX_CALLS = 3;
 const MODELS = ['deepseek-v4-1-flash-uncensored', 'olafangensan-glm-4.7-flash-heretic'];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -25,7 +27,7 @@ export function probePlan(now = Date.now()) {
   return {
     endpoint: ENDPOINT,
     resetAt: new Date(RESET_AT).toISOString(),
-    quotaReady: now >= RESET_AT,
+    quotaReady: true, // browser quota resets daily 00:00 UTC; GET limits is the real check
     maxCalls: MAX_CALLS,
     steps: [
       'GET endpoint; proceed only if browserLimits.usedBrowserTimeSeconds is low (<550 of 600/day)',
@@ -84,6 +86,27 @@ export async function collectProbeStream(body, started = Date.now()) {
   return { firstByteAt, firstDeltaAt, deltas, done, statuses };
 }
 
+/**
+ * Probe accounting: a submitted probe spends from the same shared
+ * ~8/day guest budget the slice planner reads, so record it in
+ * ~/.termux-code/venice-guest.json. Pre-submit failures (launch
+ * 429, quota park) spent no guest reply and are not counted;
+ * a cap answer marks the route capped.
+ */
+export function recordProbeResult(result, { env = process.env } = {}) {
+  const statuses = Array.isArray(result?.statuses) ? result.statuses.map((s) => String(s?.status || '')) : [];
+  const submitted = result?.ok === true || Number(result?.deltas) > 0
+    || statuses.some((s) => /submitting|submitted|generating|streaming/i.test(s))
+    || result?.capped === true;
+  if (!submitted) return { recorded: false, submitted: false, remaining: veniceGuestRemaining(null, readVeniceGuestState({ env })) };
+  recordVeniceGuestState({
+    model: result.model,
+    capped: result.capped === true,
+    reason: result.ok ? null : String(result.error || 'probe failed after submit').slice(0, 200),
+  }, { env });
+  return { recorded: true, submitted: true, remaining: veniceGuestRemaining(null, readVeniceGuestState({ env })) };
+}
+
 async function probeModel(model) {
   const started = Date.now();
   const res = await fetch(ENDPOINT, {
@@ -137,6 +160,7 @@ async function main() {
   const results = [];
   for (const model of order.slice(0, MAX_CALLS)) {
     const result = await probeModel(model);
+    result.accounting = recordProbeResult(result);
     results.push(result);
     console.log(JSON.stringify(result));
     if (result.capped || result.rateLimited || !result.ok) {

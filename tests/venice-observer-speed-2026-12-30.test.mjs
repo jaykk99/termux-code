@@ -138,10 +138,9 @@ test('client: venice-two path posts GLM with no build-probe GET', async (t) => {
   assert.deepEqual(calls.map((c) => c.method), ['POST'], 'no probe GET on venice-two path');
 });
 
-test('post-reset probe plan: max 3 calls, quota gate on reset', () => {
-  const before = probePlan(Date.UTC(2026, 11, 30, 12, 0, 0));
-  assert.equal(before.maxCalls, 3);
-  assert.equal(before.quotaReady, false);
-  assert.equal(before.resetAt, '2026-12-31T00:00:00.000Z');
-  assert.equal(probePlan(Date.UTC(2026, 11, 31, 0, 0, 1)).quotaReady, true);
+test('post-reset probe plan: max 3 calls, daily quota gate is GET limits', () => {
+  const plan = probePlan(Date.UTC(2026, 11, 30, 12, 0, 0));
+  assert.equal(plan.maxCalls, 3);
+  assert.equal(plan.quotaReady, true, 'browser quota resets daily; GET limits decides');
+  assert.match(plan.steps[0], /usedBrowserTimeSeconds/);
 });

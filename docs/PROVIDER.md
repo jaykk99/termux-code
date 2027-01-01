@@ -151,7 +151,8 @@ OVH AI Endpoints standard last.
    uncensored models (DeepSeek V4.1 Flash Uncensored default, GLM 4.7 Flash
    Heretic), ~8 replies/day guest budget, ~1 min
    per reply, text tool protocol only (`tools: false`). Never first, never
-   burned by tests or doctor probes. On a cap the Worker parks until Venice's
+   burned by tests or doctor probes; on a cap the guest route PARKS
+   (the Worker parks until Venice's
    UTC-day reset; a fresh browser/session does not change the Worker's egress
    IP and cannot create more Venice guest allowance. The client also parks the
    route locally and fails over to another authorized provider. No identity,

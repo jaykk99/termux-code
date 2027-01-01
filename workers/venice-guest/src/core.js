@@ -49,20 +49,10 @@ export function createVeniceGuestCore({
   const SUBMIT_WAIT_MS = timing.submitWaitMs ?? 800;
   const SUBMIT_RETRY_WAIT_MS = timing.submitRetryWaitMs ?? 2200;
   const KEEP_ALIVE_MS = timing.keepAliveMs;
-","  const LAUNCH_PACING_MS = timing.launchPacingMs ?? 20000;
+  const LAUNCH_PACING_MS = timing.launchPacingMs ?? 20000;
   const LIMITS_CACHE_MS = timing.limitsCacheMs ?? 15000;
   const HEARTBEAT_MS = timing.heartbeatMs ?? 10000;
   let callCount = 0;
-  let rotationCount = 0;
-  // Automatic model rotation is per successful reply, not per attempt.
-  // This is isolate-local state: a cold Worker isolate starts a fresh batch.
-  const modelRotateEvery = Math.max(1, Number(timing.modelRotateEvery) || 8);
-  const modelRotation = {
-    activeModelId: DEFAULT_MODEL_ID,
-    activeBatchCount: 0,
-    successfulByModel: Object.fromEntries(modelList().map((item) => [item.id, 0])),
-    switches: 0,
-  };
   let guestCapUntil = 0;
   let currentBrowser = null;
   let currentPage = null;
@@ -74,7 +64,7 @@ export function createVeniceGuestCore({
   let warmModelId = null;
   // MutationObserver push binding: exposed once per page, dispatching
   // to whichever call's watcher is live (serialized queue = at most
-  // one). Cleared on dispose; rotation launches a fresh browser on cap.
+  // one). Cleared on dispose.
   const boundPages = new WeakSet();
   let currentWatcher = null;
   let queue = Promise.resolve();
@@ -243,49 +233,78 @@ export function createVeniceGuestCore({
    * (submitted) or a send control was clicked with text present.
    */
   async function sendPrompt(page, prompt) {
-    const filled = await page.evaluate((text) => {
-      const el = document.querySelector("textarea, [contenteditable], input[type=text]");
-      if (!el) return { ok: false, error: "prompt box not found" };
-      el.focus();
-      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-        const proto = el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-        const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-        if (setter) setter.call(el, text); else el.value = text;
-        el.dispatchEvent(typeof InputEvent === "function"
-          ? new InputEvent("input", { bubbles: true, inputType: "insertText", data: text })
-          : new Event("input", { bubbles: true }));
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-        return { ok: el.value === text, length: el.value.length };
-      }
-      const sel = getSelection();
-      sel.selectAllChildren(el);
-      let ok = false;
-      try { ok = document.execCommand("insertText", false, text); } catch { ok = false; }
-      if (!ok) {
-        el.textContent = text;
-        el.dispatchEvent(typeof InputEvent === "function"
-          ? new InputEvent("input", { bubbles: true, inputType: "insertText", data: text })
-          : new Event("input", { bubbles: true }));
-      }
-      return { ok: (el.innerText || el.textContent || "").includes(text.slice(0, 40)), length: (el.innerText || "").length };
-    }, prompt).catch((err) => ({ ok: false, error: String(err?.message || err) }));
-
-    if (!filled?.ok) {
-      // Real keystrokes via CDP insertText (no per-char delay).
-      if (typeof page.keyboard?.insertText === "function") {
-        await page.evaluate(() => {
+    // Real CDP insertText first: native value setter + synthetic
+    // InputEvent can leave React state empty on the agent composer
+    // (live 2026-12-31: filled DOM, Enter submitted nothing,
+    // composer never cleared, twice). insertText drives the same
+    // input pipeline as typing, so controlled state actually lands.
+    let filled = null;
+    if (typeof page.type === "function" || typeof page.keyboard?.type === "function" || typeof page.keyboard?.insertText === "function") {
+      const focused = await page.evaluate(() => {
+        const el = document.querySelector("textarea, [contenteditable], input[type=text]");
+        if (!el) return false;
+        el.focus();
+        if ("value" in el) el.value = ""; else el.textContent = "";
+        return true;
+      }).catch(() => false);
+      if (focused) {
+        // page.type works on Cloudflare puppeteer; insertText
+        // silently leaves the composer empty there (live debugFill).
+        try { await page.type("textarea, [contenteditable], input[type=text]", prompt); }
+        catch { try { await page.keyboard.type(prompt); } catch { await page.keyboard.insertText(prompt).catch(() => {}); } }
+        filled = await page.evaluate((text) => {
           const el = document.querySelector("textarea, [contenteditable], input[type=text]");
-          if (el) { el.focus(); if ("value" in el) el.value = ""; else el.textContent = ""; }
-        }).catch(() => {});
-        await page.keyboard.insertText(prompt);
-      } else {
-        return false;
+          const value = el ? ("value" in el ? el.value : (el.innerText || el.textContent || "")) : "";
+          return { ok: value.includes(text.slice(0, 40)), length: value.length };
+        }, prompt).catch(() => null);
       }
     }
+    if (!filled?.ok) {
+      filled = await page.evaluate((text) => {
+        const el = document.querySelector("textarea, [contenteditable], input[type=text]");
+        if (!el) return { ok: false, error: "prompt box not found" };
+        el.focus();
+        if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+          const proto = el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+          const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+          if (setter) setter.call(el, text); else el.value = text;
+          el.dispatchEvent(typeof InputEvent === "function"
+            ? new InputEvent("input", { bubbles: true, inputType: "insertText", data: text })
+            : new Event("input", { bubbles: true }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+          return { ok: el.value === text, length: el.value.length };
+        }
+        const sel = getSelection();
+        sel.selectAllChildren(el);
+        let ok = false;
+        try { ok = document.execCommand("insertText", false, text); } catch { ok = false; }
+        if (!ok) {
+          el.textContent = text;
+          el.dispatchEvent(typeof InputEvent === "function"
+            ? new InputEvent("input", { bubbles: true, inputType: "insertText", data: text })
+            : new Event("input", { bubbles: true }));
+        }
+        return { ok: (el.innerText || el.textContent || "").includes(text.slice(0, 40)), length: (el.innerText || "").length };
+      }, prompt).catch((err) => ({ ok: false, error: String(err?.message || err) }));
+    }
+    if (!filled?.ok) return false;
     // One frame for React state to land, not a fixed 60ms.
     await sleepImpl(16);
     const head = prompt.slice(0, 40);
     const bodyHadHead = await page.evaluate((h) => (document.body?.innerText || "").includes(h), head).catch(() => false);
+    // Send control can stay disabled briefly after typing (live:
+    // filled composer, Send message disabled at +500ms). Wait for
+    // it to enable before Enter/click, up to 5s, observer-driven.
+    await page.evaluate(async (timeoutMs) => {
+      const btn = () => document.querySelector("button[type=submit], button[aria-label*='send' i]");
+      if (!btn() || !btn().disabled) return true;
+      return await new Promise((resolve) => {
+        const done = (v) => { try { obs.disconnect(); } catch {} resolve(v); };
+        const timer = setTimeout(() => done(!btn()?.disabled), timeoutMs);
+        const obs = new MutationObserver(() => { if (btn() && !btn().disabled) { clearTimeout(timer); done(true); } });
+        obs.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+      });
+    }, 5000).catch(() => {});
     await page.keyboard.press("Enter");
     // Submitted = composer cleared, observed in-page the moment it
     // happens (was: 120ms polls, up to 25 CDP round-trips). If Enter
@@ -296,9 +315,21 @@ export function createVeniceGuestCore({
       && (state.cleared || state.capped || (!bodyHadHead && state.rendered)));
     if (submitted(await waitSubmitted(page, head, SUBMIT_WAIT_MS, bodyHadHead))) return true;
     await page.evaluate(() => {
-      const btn = document.querySelector(
+      let btn = document.querySelector(
         "button[type=submit], button[aria-label*='send' i], button[title*='send' i], [role=button][aria-label*='send' i]",
       );
+      if (!btn) {
+        // Icon-only send control near the composer: enabled button
+        // with an svg, closest to the composer, rightmost wins.
+        const el = document.querySelector("textarea, [contenteditable], input[type=text]");
+        const box = el?.getBoundingClientRect();
+        const cands = Array.from(document.querySelectorAll("button, [role=button]"))
+          .filter((b) => !b.disabled && b.querySelector?.("svg"))
+          .map((b) => ({ b, r: b.getBoundingClientRect() }))
+          .filter(({ r }) => r.width > 0 && r.height > 0 && (!box || Math.abs(r.top - box.top) < 160))
+          .sort((a, b2) => (b2.r.left - a.r.left) || (b2.r.top - a.r.top));
+        btn = cands[0]?.b || null;
+      }
       if (btn && !btn.disabled) btn.click();
     }).catch(() => {});
     return submitted(await waitSubmitted(page, head, SUBMIT_RETRY_WAIT_MS, bodyHadHead));
@@ -696,7 +727,7 @@ export function createVeniceGuestCore({
           warmModelId = null;
         }
         if (result.capped) {
-          // Rotate: dispose so the next ensureBrowser launches fresh.
+          // Capped: dispose; park until UTC reset, no fresh-session retry.
           await disposeBrowser();
         }
         return result;
@@ -814,32 +845,15 @@ export function createVeniceGuestCore({
   }
 
   function chooseRequestModel(body, requestedModelId) {
-    // pinned:true is the explicit opt-out for one-model-only calls.
-    if (body?.pinned === true) return modelMeta(requestedModelId);
-    return modelMeta(modelRotation.activeModelId) || modelMeta(DEFAULT_MODEL_ID);
+    return modelMeta(requestedModelId);
   }
 
-  function recordSuccessfulModel(model) {
-    modelRotation.successfulByModel[model.id] = (modelRotation.successfulByModel[model.id] || 0) + 1;
-    modelRotation.activeBatchCount += 1;
-    if (modelRotation.activeBatchCount >= modelRotateEvery) {
-      const models = modelList();
-      const index = models.findIndex((item) => item.id === model.id);
-      const next = models[(index + 1) % models.length];
-      modelRotation.activeModelId = next.id;
-      modelRotation.activeBatchCount = 0;
-      modelRotation.switches += 1;
-      rotationCount += 1;
-    }
-  }
-
-  async function attemptWithoutCapRotation(env, model, prompt, onDelta, onStatus = null) {
+  async function attemptParkOnCap(env, model, prompt, onDelta, onStatus = null) {
     const result = await runCall(env, model, prompt, onDelta, onStatus);
     if (result.capped) {
       const d = new Date(now());
       guestCapUntil = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
     }
-    result.rotationsThisCall = 0;
     return result;
   }
 
@@ -856,9 +870,10 @@ export function createVeniceGuestCore({
     if (guestCapUntil > now() && !wantPrewarm) {
       return json({
         ok: false, capped: true, parked: true,
-        error: "Venice guest daily cap reached; this Worker shares one egress-IP allowance. Retry after the UTC-day reset or use another authorized provider.",
+        error: "Venice guest daily cap reached; parked until the UTC-day reset (no rotation). This Worker shares one egress-IP allowance.",
         retryAfterMs: guestCapUntil - now(),
         resetAt: guestCapUntil,
+        cappedUntil: guestCapUntil,
       }, 429);
     }
     // Cloudflare Browser quota preflight: 600 browser-sec/day free.
@@ -897,30 +912,37 @@ export function createVeniceGuestCore({
       const writer = stream.writable.getWriter();
       const enc = new TextEncoder();
       const send = (obj) => writer.write(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)).catch(() => {});
-      void send({ status: "queued", queueDepth, model: body?.pinned === true ? modelId : "auto-rotate" });
+      void send({ status: "queued", queueDepth, model: modelId });
       const heartbeat = setInterval(() => { void send({ status: "heartbeat", type: "progress", line: "Still working: Venice guest is answering, no silent wait.", waitedMs: now() - queuedAt, elapsedMs: now() - queuedAt }); }, HEARTBEAT_MS);
       heartbeat?.unref?.();
       const done = (async () => {
         try {
           await queue;
+          if (guestCapUntil > now()) {
+            await send({ ok: false, capped: true, parked: true,
+              error: "Venice guest daily cap reached; parked until the UTC-day reset (no rotation).",
+              retryAfterMs: Math.max(1000, guestCapUntil - now()), resetAt: guestCapUntil, cappedUntil: guestCapUntil });
+            return;
+          }
           const model = chooseRequestModel(body, modelId);
           callCount += 1;
-          const result = await attemptWithoutCapRotation(env, model, prompt,
+          const result = await attemptParkOnCap(env, model, prompt,
             (delta) => { void send({ delta }); },
             (evt) => { void send(evt); });
           if (result.capped) {
             await send({
               ok: false, capped: true,
-              error: "Venice guest daily cap reached; this Worker shares one egress-IP allowance. Retry after the UTC-day reset or use another authorized provider.",
+              error: "Venice guest daily cap reached; parked until the UTC-day reset (no rotation). This Worker shares one egress-IP allowance.",
               parked: true,
               retryAfterMs: Math.max(1000, guestCapUntil - now()),
               resetAt: guestCapUntil,
+              cappedUntil: guestCapUntil,
+              phases: result.phases || null,
             });
           } else if (!result.ok) {
             await send({ ok: false, error: result.error, retryable: true, model: modelId, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs });
           } else {
-            if (body?.pinned !== true) recordSuccessfulModel(model);
-            await send({ ok: true, done: true, text: result.text, model: model.id, callCount, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null, modelRotation: rotationSnapshot() });
+            await send({ ok: true, done: true, text: result.text, model: model.id, callCount, ttftMs: result.ttftMs, elapsedMs: result.elapsedMs, phases: result.phases || null });
           }
         } catch (err) {
           const f = failureResponse(err, body);
@@ -947,18 +969,26 @@ export function createVeniceGuestCore({
           return new Response(JSON.stringify(f.payload), { status: f.status, headers: f.headers });
         }
       }
+      if (guestCapUntil > now()) {
+        return json({ ok: false, capped: true, parked: true,
+          error: "Venice guest daily cap reached; parked until the UTC-day reset (no rotation). This Worker shares one egress-IP allowance.",
+          retryAfterMs: Math.max(1000, guestCapUntil - now()), resetAt: guestCapUntil, cappedUntil: guestCapUntil,
+          ...(body?.pinned === true ? { pinned: true } : {}) }, 429);
+      }
       const model = chooseRequestModel(body, modelId);
       callCount += 1;
       const started = now();
       try {
-        const result = await attemptWithoutCapRotation(env, model, prompt, null);
+        const result = await attemptParkOnCap(env, model, prompt, null);
         if (result.capped) {
           return json({
             ok: false, capped: true,
-            error: "Venice guest daily cap reached; this Worker shares one egress-IP allowance. Retry after the UTC-day reset or use another authorized provider.",
+            error: "Venice guest daily cap reached; parked until the UTC-day reset (no rotation). This Worker shares one egress-IP allowance.",
             parked: true,
             retryAfterMs: Math.max(1000, guestCapUntil - now()),
             resetAt: guestCapUntil,
+            cappedUntil: guestCapUntil,
+            phases: result.phases || null,
             ...(body?.pinned === true ? { pinned: true } : {}),
           });
         }
@@ -969,11 +999,9 @@ export function createVeniceGuestCore({
             ...(body?.pinned === true ? { pinned: true } : {}),
           }, 502);
         }
-        if (body?.pinned !== true) recordSuccessfulModel(model);
         return json({
           ok: true, text: result.text, model: model.id, callCount,
           ttftMs: result.ttftMs, elapsedMs: result.elapsedMs ?? (now() - started), phases: result.phases || null,
-          modelRotation: rotationSnapshot(),
         });
       } catch (err) {
         const f = failureResponse(err, body);
@@ -999,14 +1027,13 @@ export function createVeniceGuestCore({
         models: modelList(),
         capStrategy: "park-on-cap",
         capParkMs: Math.max(0, guestCapUntil - now()),
-        rotations: rotationCount,
-        modelRotation: rotationSnapshot(),
         callCount,
         queueDepth,
         serialized: true,
         streaming: true,
         reliability: {
           serializedQueue: true,
+          parkRecheckInQueue: true,
           observerStreaming: true,
           warmReuse: true,
           verifiedSubmit: true,
@@ -1038,26 +1065,14 @@ export function createVeniceGuestCore({
     return handlePost(request, env);
   }
 
-  function rotationSnapshot() {
-    return {
-      enabled: true,
-      everySuccessfulReplies: modelRotateEvery,
-      activeModelId: modelRotation.activeModelId,
-      successfulInCurrentBatch: modelRotation.activeBatchCount,
-      remainingInCurrentBatch: Math.max(0, modelRotateEvery - modelRotation.activeBatchCount),
-      successfulByModel: { ...modelRotation.successfulByModel },
-      switches: modelRotation.switches,
-      persistence: "worker-isolate-memory; resets when Cloudflare starts a new isolate",
-    };
-  }
-
   function health() {
     return {
       capStrategy: "park-on-cap",
-      modelRotation: rotationSnapshot(),
+      capped: guestCapUntil > now(),
+      cappedUntil: guestCapUntil || null,
       capParkMs: Math.max(0, guestCapUntil - now()),
-      rotations: rotationCount,
       callCount,
+      queueDepth,
     };
   }
 

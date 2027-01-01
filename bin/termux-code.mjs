@@ -238,7 +238,7 @@ import { matchSlashCommand, validBroUrl } from '../lib/slash-match.mjs';
 import { modelToolsLine, modelChangeNote, modelInfoLines, FREE_ROUTE_ORDER_LINE } from '../lib/model-info.mjs';
 import { capacityTodayLine, routesUsageLines, routesUsageJson } from '../lib/model-capacity.mjs';
 import { onlyTwoModelRows, onlyTwoRowLine, defaultModelRows, allModelRows, autoUncensoredRow, isAutoUncensoredModel, isAutoUncensoredPin, isStrictUncensoredModel, isNormalRouteModel, isDefaultUncensoredSeat } from '../lib/only-two-models.mjs';
-import { isVeniceTwoModel, isVeniceTwoPin, veniceTwoVirtualModel, veniceTwoPlan, veniceTwoAllOutText, VENICE_TWO_WARNING } from '../lib/venice-two.mjs';
+import { isVeniceTwoModel, isVeniceTwoPin, veniceTwoVirtualModel, veniceTwoPlan, veniceTwoGateLease, veniceTwoAllOutText, VENICE_TWO_WARNING } from '../lib/venice-two.mjs';
 import { autoUncensoredPlan, autoUncensoredAllOutLines, autoUncensoredAllOutText, autoAttemptPlainReason } from '../lib/auto-uncensored.mjs';
 import { recordHordeGlmAnswer } from '../lib/model-daily-plan.mjs';
 import { cloudflareStatus } from '../lib/cloudflare-keys.mjs';
@@ -17149,6 +17149,17 @@ async function main(workspaceOverride = null) {
         const stepNo = gate.step;
         const stepStartedAt = Date.now();
         const picked = { route, stepNo, sliceIndex: gate.sliceIndex, startedAt: stepStartedAt, firstByteTimedOut: false, abortedByBudget: false };
+        if (gate.venicePinned) {
+          // Each slice step is a planned guest spend, bounded by the
+          // recorded daily budget. Fresh scope per step; the state
+          // file count (recorded after every call) is the hard stop.
+          if (veniceGuestRemaining(null, readVeniceGuestState()) <= 0) {
+            lastErr = new Error('Venice guest budget spent (0 replies left today); slice checkpoint saved, resume after reset');
+            lastErr.capped = true;
+            break;
+          }
+          turnGuestAttempted = { attempted: false };
+        }
         try {
           const reply = await completeFor(msgs, route.model, toolScope, { ...(narrationOpts || {}), sliceRoutePicked: picked });
           const ms = Date.now() - stepStartedAt;
@@ -17191,6 +17202,10 @@ async function main(workspaceOverride = null) {
       // slice: a later repair/resume step gets its own widened walk
       // over the normal pool, excluding gate routes that just
       // failed this step so it does not re-walk them only.
+      if (gate.venicePinned) {
+        // Venice pin: never widen to a substitute endpoint/model.
+        throw lastErr || new FailoverError(veniceTwoAllOutText(veniceTwoPlan(models, { tracker })), []);
+      }
       const widen = gateWidenPlan(gate, tried);
       console.error(C.dim(`  [gate] gate lease exhausted/parked; widening to the normal route pool for this step${widen.excludeRoutes.length ? ` (excluding just-failed ${widen.excludeRoutes.join(', ')})` : ''}`));
       try {
@@ -18609,12 +18624,29 @@ async function main(workspaceOverride = null) {
       // no error code. A 1-token probe is never enough to start slice 1.
       const trialCandidates = [];
       const keylessCandidates = [];
+      // Venice pin: the gate must never probe/substitute another
+      // route. Lease exactly GLM+DeepSeek guest (venice-two) or the
+      // single pinned guest model, reserved with no gate burn.
+      const veniceGateLease = veniceSliceSeat
+        ? (isVeniceTwoModel(model) || process.env.TERMUX_CODE_VENICE_TWO === '1'
+          ? veniceTwoGateLease(models, { tracker })
+          : (() => {
+            const rows = isGuestModel(model) ? [{
+              name: `${model.provider}/${model.id}`, model, ok: true, sentinel: false,
+              validity: 1, ms: 0,
+              status: 'reserved for real slice (venice guest pin, reply not burned on gate)',
+              detail: 'venice guest pin: slice lease is the pinned model only',
+            }] : [];
+            return { ok: rows.length > 0, chosen: rows[0] || null, passers: rows, routes: rows, elapsedMs: 0, venicePinned: true };
+          })())
+        : null;
+      if (veniceGateLease) sliceMode.venicePinned = true;
       const seenRoutes = new Set();
       let failoverPlan = [];
       try {
         failoverPlan = buildFailoverPlan(models, tracker, { includeVeniceGuest: model?.provider === 'venice-guest' });
       } catch { failoverPlan = []; }
-      for (const m of [model, ...failoverPlan]) {
+      for (const m of veniceGateLease ? [] : [model, ...failoverPlan]) {
         if (!m || isAutoUncensoredModel(m) || isVeniceTwoModel(m)) continue;
         if (!gateCandidateAllowed(m)) continue; // text-only winner cannot write files (AbliteratedAI text tools can)
         const key = `${m.provider}/${m.id}`;
@@ -18628,8 +18660,8 @@ async function main(workspaceOverride = null) {
       // never executed, so no probe file lands on disk.
       try {
         const { orderRoutesByPromptFit } = await import('../lib/abliterated-prompt.mjs');
-        const ordered = orderRoutesByPromptFit(precheckCandidates, slicePlan.slices[0]?.prompt?.length || 0);
-        precheckCandidates.splice(0, precheckCandidates.length, ...ordered);
+        const ordered = orderRoutesByPromptFit(keylessCandidates, slicePlan.slices[0]?.prompt?.length || 0);
+        keylessCandidates.splice(0, keylessCandidates.length, ...ordered);
       } catch { /* ordering is best-effort */ }
       const gateToolScope = (name) => ['write_file', 'edit_file', 'run_tests', 'bash', 'read_file'].includes(name);
       const probeRoute = (m, signal) => complete(m, [
@@ -18677,7 +18709,10 @@ async function main(workspaceOverride = null) {
         for (const line of routePrecheckLines(result, { verbose: args.verbose === true })) console.error(C.dim('  ' + line));
       };
       let precheck;
-      if (!args.waitForReset) {
+      if (veniceGateLease) {
+        precheck = veniceGateLease;
+        recordGateRows('gateBefore', precheck);
+      } else if (!args.waitForReset) {
         precheck = await runGate();
         recordGateRows('gateBefore', precheck);
       } else {
@@ -18775,7 +18810,7 @@ async function main(workspaceOverride = null) {
       sliceMode.gateState = createGateRouteState(precheck.routes);
       sliceMode.resumes = [];
       const fastestGateRoute = sliceMode.gateState.routes[0];
-      if (fastestGateRoute?.model && fastestGateRoute.model !== model) {
+      if (!sliceMode.venicePinned && fastestGateRoute?.model && fastestGateRoute.model !== model) {
         model = fastestGateRoute.model;
         modelManuallyChosen = false;
       }
@@ -19188,6 +19223,7 @@ async function main(workspaceOverride = null) {
             // counter and step rows. The slice resumes from disk after a step
             // failure instead of restarting.
             const sliceGate = {
+              venicePinned: sliceMode.venicePinned === true,
               routes: sliceMode.gateState?.routes || [],
               dropped: sliceMode.gateState?.dropped || (sliceMode.gateState.dropped = []),
               sliceIndex: slice.index,
