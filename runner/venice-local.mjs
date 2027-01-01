@@ -593,7 +593,10 @@ async function chatOnce(ident, { messages, prompt, model }) {
     if (!hasBox) await sleep(1000);
   }
   dbg(`#${ident.id} hasBox=${hasBox}`);
-  if (!hasBox) return { status: 502, text: 'composer not found' };
+  if (!hasBox) {
+    log(`#${ident.id} composer missing — rotating`);
+    return { status: 502, text: 'composer not found' };
+  }
 
   // Type the prompt
   await page.click('textarea, [contenteditable], input[type=text]').catch(() => {});
@@ -612,7 +615,10 @@ async function chatOnce(ident, { messages, prompt, model }) {
     return false;
   });
   dbg(`#${ident.id} clicked=${clicked}`);
-  if (!clicked) return { status: 502, text: 'submit button not found' };
+  if (!clicked) {
+    log(`#${ident.id} submit missing — rotating`);
+    return { status: 502, text: 'submit button not found' };
+  }
 
   // Wait for reply. Keep this under the outer request timeout so a slow
   // identity can be discarded and the full task retried on a fresh one.
@@ -657,7 +663,10 @@ async function chatOnce(ident, { messages, prompt, model }) {
     }
   }
   dbg(`#${ident.id} reply=${reply.slice(0,60)}`);
-  if (!reply) return { status: 504, text: 'no reply' };
+  if (!reply) {
+    log(`#${ident.id} no reply in time — rotating`);
+    return { status: 504, text: 'no reply' };
+  }
   return { status: 200, text: reply };
 }
 
