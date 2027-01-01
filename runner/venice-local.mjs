@@ -47,11 +47,20 @@ const CFG = {
   maxModelTries: 3,
   firstChunkMs: 45000,
   pollMs: 40,
+  fetchTimeoutMs: 25000,
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const dbg = (...a) => CFG.debug && console.log(new Date().toISOString(), '[debug]', ...a);
+
+function withTimeout(promise, ms, label = 'timeout') {
+  let t;
+  const timeout = new Promise((_, reject) => {
+    t = setTimeout(() => reject(new Error(label)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(t));
+}
 const pick = (arr, seed) => arr[seed % arr.length];
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 
@@ -187,19 +196,24 @@ const DRAIN_SRC = () => {
 };
 
 async function pageFetch(ident, path, { method = 'GET', body = null, accept = 'application/json' } = {}) {
-  return ident.page.evaluate(async (p, m, b, a) => {
+  const timeoutMs = CFG.fetchTimeoutMs;
+  const work = ident.page.evaluate(async (p, m, b, a, to) => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), to);
     try {
       const r = await fetch(p, {
         method: m,
         credentials: 'include',
+        signal: ctl.signal,
         headers: { accept: a, ...(b ? { 'content-type': 'application/json' } : {}) },
         body: b ? JSON.stringify(b) : undefined,
       });
       return { status: r.status, text: (await r.text()).slice(0, 200000) };
     } catch (e) {
       return { status: 0, text: `page-fetch: ${e && e.message ? e.message : e}` };
-    }
-  }, path, method, body, accept);
+    } finally { clearTimeout(timer); }
+  }, path, method, body, accept, timeoutMs);
+  return withTimeout(work, timeoutMs + 5000, `pageFetch timeout ${path}`).catch((e) => ({ status: 0, text: String(e.message || e) }));
 }
 
 async function openStream(ident, payload) {
@@ -288,8 +302,8 @@ function tokenCandidates(entries) {
 // still invalidates on 401 and forces rediscovery.
 async function probe(ident, token) {
   const out = await pageFetch(ident, `${CFG.apiPath}/models?type=text`);
-  if (out.status === 200) return { ok: true, cookieMode: !token };
-  if (!token) return { ok: false };
+  if (out.status === 200) return { ok: true, cookieMode: !token, status: out.status };
+  if (!token) return { ok: false, status: out.status, text: (out.text || '').slice(0, 120) };
   const hdr = await ident.page.evaluate(async (p, t) => {
     try {
       const r = await fetch(p, {
@@ -328,6 +342,7 @@ async function discoverAuth(ident) {
 
   // cookie-only mode first: the anonymous app may never send a bearer at all
   const bare = await probe(ident, null);
+  dbg(`identity #${ident.id}: cookie probe ok=${bare.ok} status=${bare.status ?? '?'} text=${(bare.text||'').slice(0,80)} cookies=${ident.cookieNames.join(',')}`);
   if (bare.ok) {
     dbg(`identity #${ident.id}: cookie-only auth accepted`);
     return { token: '', source: 'cookies' };
@@ -425,6 +440,7 @@ class IdentityPool {
   }
 
   async spawn() {
+    if (this.live.size >= CFG.pool * 2) throw new Error('pool saturated');
     const browser = await this.launch();
     const seed = crypto.randomBytes(4).readUInt32LE(0);
     const proxy = CFG.proxies.length ? pick(CFG.proxies, this.seq) : null;
@@ -447,6 +463,8 @@ class IdentityPool {
       await page.goto(CFG.base, { waitUntil: 'domcontentloaded', timeout: 45000 });
       for (let i = 0; i < 3 && isChallenge(await page.content().catch(() => '')); i++) await sleep(2000);
       await sleep(600 + (seed % 1400));
+      const u = page.url();
+      dbg(`#${ident.id} landed on ${u}`);
     } catch (err) { dbg(`warm-up failed on #${ident.id}: ${err.message}`); }
 
     this.live.add(ident);
@@ -550,11 +568,15 @@ async function chatOnce(ident, { messages, prompt, model }) {
   const payload = { model, messages, stream: false, temperature: 0.9 };
   if (prompt) payload.prompt = prompt;
 
-  const out = await ident.page.evaluate(async (p, body, tok) => {
+  const timeoutMs = CFG.fetchTimeoutMs;
+  const work = ident.page.evaluate(async (p, body, tok, to) => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), to);
     try {
       const r = await fetch(p, {
         method: 'POST',
         credentials: 'include',
+        signal: ctl.signal,
         headers: {
           'content-type': 'application/json',
           accept: 'application/json',
@@ -565,8 +587,9 @@ async function chatOnce(ident, { messages, prompt, model }) {
       return { status: r.status, text: (await r.text()).slice(0, 400000) };
     } catch (e) {
       return { status: 0, text: `page-chat: ${e && e.message ? e.message : e}` };
-    }
-  }, `${CFG.apiPath}/chat/completions`, payload, auth.token).catch((e) => ({ status: 0, text: String(e) }));
+    } finally { clearTimeout(timer); }
+  }, `${CFG.apiPath}/chat/completions`, payload, auth.token, timeoutMs);
+  const out = await withTimeout(work, timeoutMs + 5000, 'chatOnce timeout').catch((e) => ({ status: 0, text: String(e.message || e) }));
 
   if (out.status === 401 || out.status === 403) ident.auth = null;
   if (out.status === 0) return { status: 502, text: out.text };
@@ -585,18 +608,19 @@ async function complete(ident, req) {
 
 // ─── models ──────────────────────────────────────────────────────────────────
 const FALLBACK_MODELS = [
-  'venice-uncensored',
+  'deepseek-v4-1-flash-uncensored',
   'venice-uncensored-1-2',
-  'deepseek-v3.2',
-  'qwen3-235b-a22b',
-  'llama-3.3-70b',
-  'mistral-small-3-2-24b',
+  'glm-5-3-flash-uncensored',
+  'olafangensan-glm-4.7-flash-heretic',
+  'deepseek-v4-1-flash',
+  'qwen3-8-max',
 ];
 let modelCache = { at: 0, ids: [] };
 let modelCursor = 0;
 
 async function refreshModels() {
   if (Date.now() - modelCache.at < 10 * 60 * 1000 && modelCache.ids.length) return modelCache.ids;
+  if (pool.stats().live === 0) return modelCache.ids.length ? modelCache.ids : FALLBACK_MODELS;
   const out = await runWithIdentity(async (ident) => {
     const auth = await authFor(ident);
     if (!auth) return { status: 401, text: 'no auth' };
@@ -638,6 +662,7 @@ async function runWithIdentity(fn, deadlineOverride) {
 
   for (;;) {
     const ident = await pool.acquire(deadline);
+    dbg(`#${ident.id} acquired (uses=${ident.uses})`);
     let outcome = 'fail';
 
     try {
@@ -880,14 +905,22 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   dbg(`${req.method} ${url.pathname}`);
 
+  const reqDeadline = Date.now() + Math.min(CFG.maxWait, 35000);
+  const guard = setTimeout(() => {
+    if (!res.headersSent) {
+      try { json(res, 504, { error: { message: 'request timeout', type: 'timeout' } }); } catch {}
+    }
+  }, 35000);
+
   try {
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/health')) {
+      const ids = modelCache.ids.length ? modelCache.ids : FALLBACK_MODELS;
       return json(res, 200, {
         ok: true,
         service: 'venice-local',
         guest: !CFG.key,
         auth: CFG.token ? 'token' : 'open',
-        models: await models(),
+        models: ids,
         stats: pool.stats(),
       });
     }
@@ -912,7 +945,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && (url.pathname === '/v1/models' || url.pathname === '/models')) {
-      const ids = await models();
+      const ids = modelCache.ids.length ? modelCache.ids : FALLBACK_MODELS;
       return json(res, 200, { object: 'list', data: ids.map((id) => ({ id, object: 'model', owned_by: 'venice' })) });
     }
 
@@ -922,8 +955,10 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/') return await handleNative(req, res);
     }
 
+    clearTimeout(guard);
     return json(res, 404, { error: 'not found' });
   } catch (err) {
+    clearTimeout(guard);
     if (res.headersSent) { try { res.end(); } catch {} return; }
     if (err instanceof CapExhausted) return json(res, 429, { error: { message: err.message, type: 'guest_cap' } });
     return json(res, 502, { error: { message: String(err?.message ?? err) } });
@@ -935,9 +970,8 @@ const shutdown = async () => { log('shutting down'); server.close(); await pool.
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
-await pool.start();
-await refreshModels();
-
+// Start listening immediately so the endpoint is available.
+// Warm the pool and refresh models in the background.
 server.listen(CFG.port, CFG.host, () => {
   const shown = CFG.host === '::' ? 'localhost (dual-stack)' : CFG.host;
   log(`venice-local on http://${shown}:${CFG.port} - pool ${CFG.pool}, learned cap ${capLimit()}, ${CFG.key ? 'key mode' : 'guest mode'}`);
@@ -947,3 +981,13 @@ server.listen(CFG.port, CFG.host, () => {
   }
   log(`export VENICE_WORKER_URLS="http://localhost:${CFG.port}"`);
 });
+
+(async () => {
+  try {
+    await pool.start();
+    await refreshModels();
+    log(`warm complete: ${pool.stats().live} live, models ${modelCache.ids.length || FALLBACK_MODELS.length}`);
+  } catch (err) {
+    log(`warm failed: ${err?.message ?? err}`);
+  }
+})();
