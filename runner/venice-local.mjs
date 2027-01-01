@@ -867,7 +867,6 @@ async function handleNative(req, res) {
     try { run = await runWithIdentity((ident, m) => complete(ident, { messages, prompt, model: m ?? model })); }
     finally { /* released below */ }
     pool.release(run.ident);
-    clearTimeout(guard);
     return json(res, 200, { text: run.out.text, model });
   }
 
@@ -909,7 +908,6 @@ async function handleOpenAI(req, res) {
     try { run = await runWithIdentity((ident, m) => complete(ident, { messages, prompt, model: m ?? model })); }
     finally { /* released below */ }
     pool.release(run.ident);
-    clearTimeout(guard);
     return json(res, 200, {
       id: `chatcmpl-${crypto.randomBytes(8).toString('hex')}`,
       object: 'chat.completion',
