@@ -153,7 +153,7 @@ OVH AI Endpoints standard last.
    per reply, text tool protocol only (`tools: false`). Never first, never
    burned by tests or doctor probes. Normal unpinned replies rotate DeepSeek/GLM
    every 8 successful replies; failures and prewarm do not advance the batch.
-   On a cap the guest route PARKS until Venice's UTC-day reset; a fresh
+   on a cap the guest route PARKS until Venice's UTC-day reset; a fresh
    browser/session does not change the Worker's egress IP or create more guest
    allowance. The client parks the route locally and fails over to another
    authorized provider. No identity, session, or IP rotation is used to evade
