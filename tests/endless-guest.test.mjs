@@ -116,7 +116,7 @@ function makeFakeBrowserFactory({ cap = 8, replyFor = null } = {}) {
           if (/dialog/.test(sel)) return dialog;
           return null;
         },
-        click() { page.selectedModel = model; page.dialogOpen = false; },
+        click() { page.selectedModel = model; page.dialogOpen = false; autoButton.textContent = model.label; autoButton.innerText = model.label; },
       };
       const paragraph = {
         children: [], textContent: model.label, title: model.label,

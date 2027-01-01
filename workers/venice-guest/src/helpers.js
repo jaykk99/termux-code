@@ -5,7 +5,9 @@ export const MODELS = Object.freeze([
   {
     id: "deepseek-v4-1-flash-uncensored",
     label: "DeepSeek V4.1 Flash Uncensored",
-    flow: "agent",
+    // Classic flow: agent composer Send stayed disabled with a filled
+    // box live 2027-01-01; classic Send enables on page.type.
+    flow: "classic",
     aliases: ["deepseek", "deepseek-v4.1-flash-uncensored"],
   },
   {
