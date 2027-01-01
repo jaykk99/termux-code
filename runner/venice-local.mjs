@@ -88,7 +88,9 @@ function noteBurst() {
 }
 function noteClean(uses) {
   state.ok = (state.ok ?? 0) + 1;
-  if (state.hits > 0 && uses >= capLimit()) state.cap = clamp(state.cap + 1, 2, 12);
+  // After a successful serve, allow the learned ceiling to recover so
+  // new identities can use a full quota again.
+  if (uses >= capLimit() || state.hits > 0) state.cap = clamp(state.cap + 1, 2, 12);
   persist();
 }
 
@@ -520,6 +522,7 @@ class IdentityPool {
     if (!this.live.has(ident)) return;
     this.live.delete(ident);
     this.rotations++;
+    log(`#${ident.id} discarded (uses=${ident.uses}) — next identity gets fresh quota`);
     ident.ctx.close().catch(() => {});
     if (!this.closed) this.refill();
   }
@@ -767,6 +770,7 @@ async function runWithIdentity(fn, deadlineOverride) {
 
     switch (outcome) {
       case 'cap':
+        // Real guest cap — lower the learned ceiling and rotate to a fresh identity
         noteHardCap(ident.uses + 1);
         pool.discard(ident);
         break;
@@ -792,6 +796,9 @@ async function runWithIdentity(fn, deadlineOverride) {
         }
         break;
       default:
+        // Soft failure (no reply, composer missing, etc.) — rotate to a
+        // fresh identity without lowering the learned cap. The new identity
+        // starts at uses=0 with a full quota.
         pool.discard(ident);
     }
 
