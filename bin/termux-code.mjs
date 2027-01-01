@@ -15016,6 +15016,33 @@ async function main(workspaceOverride = null) {
   } else {
     if (args.verbose || !(args.print || args.headless || args.quiet || args.json)) console.log(C.dim(`  proxy: OFF, not configured. Setup: ${PROXY_SETUP_LINE}\n`));
   }
+  // Auto-start the local Venice runner in this same session so termux-code
+  // can rotate guest identities without a second terminal.
+  if (!process.env.VENICE_WORKER_URLS) {
+    const localUrl = 'http://127.0.0.1:8787';
+    try {
+      const probe = await fetch(localUrl + '/health', { signal: AbortSignal.timeout(1500) }).catch(() => null);
+      if (!probe || !probe.ok) {
+        const runner = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'runner', 'venice-local.mjs');
+        if (existsSync(runner)) {
+          const child = spawnSync('node', [runner], {
+            detached: true,
+            stdio: 'ignore',
+            env: { ...process.env, HOST: '127.0.0.1', PORT: '8787', PUPPETEER_SKIP_DOWNLOAD: '1' },
+          });
+          if (child.pid) {
+            child.unref?.();
+            // Give it a moment to bind
+            await new Promise(r => setTimeout(r, 2500));
+          }
+        }
+      }
+      // Point providers at the local runner whether we started it or it was already up
+      process.env.VENICE_WORKER_URLS = localUrl;
+      console.log(C.dim('  [venice] local runner on ' + localUrl));
+    } catch { /* best effort — fall back to remote */ }
+  }
+
   // Worktree mode is opt-in and runs before project config or MCP startup:
   // every path below (memory, hooks, checkpoints, sessions) must describe the
   // experiment checkout, not the main tree. The branch is named after the
