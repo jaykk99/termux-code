@@ -598,7 +598,7 @@ async function chatOnce(ident, { messages, prompt, model }) {
   if (!clicked) return { status: 502, text: 'submit button not found' };
 
   // Wait for reply (look for text after the prompt that isn't the prompt itself)
-  const deadline = Date.now() + 25000;
+  const deadline = Date.now() + 40000;
   let reply = '';
   while (Date.now() < deadline) {
     await sleep(800);
@@ -609,17 +609,30 @@ async function chatOnce(ident, { messages, prompt, model }) {
     if (/daily limit|out of credits|insufficient credits/i.test(body)) {
       return { status: 429, text: 'guest cap' };
     }
-    // Extract reply: text after the prompt, skip UI chrome
-    const idx = body.lastIndexOf(text);
-    if (idx >= 0) {
-      const after = body.slice(idx + text.length);
-      const lines = after.split('\n').map(l => l.trim()).filter(Boolean);
-      const skip = /^(Get Pro|Auto|Venice|DeepSeek|GLM|New chat|Try Agentic|Invite|Search|Agentic|Studio|Discover|Minds|More|Classic|Folders|Chats|Guest|Access)/i;
-      const good = lines.filter(l => !skip.test(l) && l.length > 0 && l !== text);
-      if (good.length) {
-        reply = good[0];
-        break;
-      }
+    // Extract reply: anchor after last prompt line, drop chrome/timing
+    const lines = body.split('\n');
+    const lastPrompt = text.split('\n').map(l => l.trim()).filter(Boolean).pop() || text;
+    let start = -1;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].trim() === lastPrompt) { start = i; break; }
+    }
+    const after = start === -1 ? [] : lines.slice(start + 1);
+    const chrome = new Set(['Get Pro Access','Ask anything privately...','Sub-agent','Use Classic Chat','Credit Sale','Up to 50% off','Invite & Earn $10','Venice Guest','Search','Agentic Chat','Studio','New','Discover','Minds','More','Folders','Chats','Classic Chat','Try Agentic Chat','New chat','Copy','Share','Retry','Auto','Venice','DeepSeek','GLM']);
+    const kept = [];
+    for (const line of after) {
+      const t = line.trim();
+      if (!t) continue;
+      if (chrome.has(t)) continue;
+      if (t === lastPrompt) continue;
+      if (/^\d+(?:\.\d+)?s$/.test(t)) continue;
+      if (/^(?:Thinking|Working|Generating)/.test(t)) continue;
+      if (/^Thought Process/i.test(t)) continue;
+      if (/^Worked for /.test(t)) continue;
+      kept.push(t);
+    }
+    if (kept.length) {
+      reply = kept.join('\n').trim();
+      if (reply && reply !== text) break;
     }
   }
   dbg(`#${ident.id} reply=${reply.slice(0,60)}`);
