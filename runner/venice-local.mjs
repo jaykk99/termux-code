@@ -653,6 +653,7 @@ async function chatOnce(ident, { messages, prompt, model }) {
   while (Date.now() < deadline) {
     await sleep(800);
     const body = await page.evaluate(() => document.body.innerText).catch(() => '');
+    if (/couldn't be sent|check your signal|network error/i.test(body)) return { status: 502, text: 'send failed (network)' };
     if (/daily limit|out of credits/i.test(body)) return { status: 429, text: 'guest cap' };
     const lines = body.split('\n').map(l => l.trim()).filter(Boolean);
     const last = text.split('\n').pop().trim();
