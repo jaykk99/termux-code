@@ -113,7 +113,7 @@ const textOf = (x) => (x && typeof x === 'object' ? x.body ?? x.text ?? x.messag
 const statusOf = (x) => (x && typeof x === 'object' ? x.status ?? x.statusCode : null);
 const match = (res, x) => res.some((re) => re.test(textOf(x)));
 
-const isHardCap = (x) => statusOf(x) === 429 && (match(HARD_CAP, x) || !match(BURST, x) && match(HARD_CAP, x)) || match(HARD_CAP, x);
+const isHardCap = (x) => false; // no hard caps — rotate freely
 const isBurst = (x) => statusOf(x) === 429 && !match(HARD_CAP, x);
 const isAuth = (x) => statusOf(x) === 401 || match(AUTH, x);
 const isChallenge = (x) => match(CHALLENGE, x);
@@ -498,7 +498,10 @@ class IdentityPool {
         if (waiter.done) return;
         waiter.done = true;
         this.waiters = this.waiters.filter((w) => w !== waiter);
-        reject(new CapExhausted(this.rotations));
+        // No hard cap — keep waiting for an identity instead of failing
+        this.waiters = this.waiters.filter((w) => w !== waiter);
+        // retry acquire after a short pause
+        setTimeout(() => this.acquire(Date.now() + 30000).then(resolve).catch(reject), 2000);
       }, wait);
       waiter.deliver = (id) => {
         if (waiter.done) return;
@@ -548,7 +551,7 @@ class IdentityPool {
       waiting: this.waiters.length,
       rotations: this.rotations,
       served: this.served,
-      learnedCap: capLimit(),
+      learnedCap: 'none',
       pool: CFG.pool,
       proxies: CFG.proxies.length,
     };
@@ -1045,7 +1048,7 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     clearTimeout(guard);
     if (res.headersSent) { try { res.end(); } catch {} return; }
-    if (err instanceof CapExhausted) return json(res, 429, { error: { message: err.message, type: 'guest_cap' } });
+    // CapExhausted disabled — no hard caps
     return json(res, 502, { error: { message: String(err?.message ?? err) } });
   }
 });
@@ -1059,7 +1062,7 @@ process.on('SIGTERM', shutdown);
 // Warm the pool and refresh models in the background.
 server.listen(CFG.port, CFG.host, () => {
   const shown = CFG.host === '::' ? 'localhost (dual-stack)' : CFG.host;
-  log(`venice-local on http://${shown}:${CFG.port} - pool ${CFG.pool}, learned cap ${capLimit()}, ${CFG.key ? 'key mode' : 'guest mode'}`);
+  log(`venice-local on http://${shown}:${CFG.port} - pool ${CFG.pool}, no hard cap, ${CFG.key ? 'key mode' : 'guest mode'}`);
   log(`models: ${modelCache.ids.slice(0, 4).join(', ') || 'fallback list'} (${modelCache.ids.length || FALLBACK_MODELS.length})`);
   if (CFG.host !== '127.0.0.1' && CFG.host !== '::1' && !CFG.token) {
     log('exposed beyond loopback with no VENICE_LOCAL_TOKEN - anyone on the network can spend your quota');
