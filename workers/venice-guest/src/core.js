@@ -49,7 +49,7 @@ export function createVeniceGuestCore({
   const SUBMIT_WAIT_MS = timing.submitWaitMs ?? 800;
   const SUBMIT_RETRY_WAIT_MS = timing.submitRetryWaitMs ?? 2200;
   const KEEP_ALIVE_MS = timing.keepAliveMs;
-","  const LAUNCH_PACING_MS = timing.launchPacingMs ?? 20000;
+  const LAUNCH_PACING_MS = timing.launchPacingMs ?? 20000;
   const LIMITS_CACHE_MS = timing.limitsCacheMs ?? 15000;
   const HEARTBEAT_MS = timing.heartbeatMs ?? 10000;
   let callCount = 0;

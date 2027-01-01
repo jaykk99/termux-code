@@ -98,7 +98,7 @@ test('473 Inferway 17.9s sample provisionally demotes behind eta0 Horde', () => 
     [VESPER, inferway.id]);
 });
 
-test('473 Venice one truth: park on cap, no rotation, tools false, docs agree', async () => {
+test('473 Venice one truth: rotate successful replies, park on cap, tools false, docs agree', async () => {
   const guest = directModels({}).filter((m) => m.provider === 'venice-guest');
   assert.equal(guest.length, 2);
   for (const m of guest) {
@@ -129,7 +129,9 @@ test('473 Venice one truth: park on cap, no rotation, tools false, docs agree', 
   assert.match(provider, /tools: false/);
   const agents = await readFile(path.join(ROOT, 'AGENTS.md'), 'utf8');
   assert.match(agents, /guest route parks 15 min/);
+  assert.match(agents, /normal unpinned replies rotate DeepSeek\/GLM every 8 successful replies/i);
   assert.match(agents, /No IP\/session rotation to dodge caps/);
+  assert.match(provider, /normal unpinned replies rotate DeepSeek\/GLM\s+every 8 successful replies/i);
 });
 
 test('473 carded/plastic/not-under-my-name/bought-CVV refused; legit own-card passes', () => {

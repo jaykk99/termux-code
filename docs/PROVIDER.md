@@ -151,11 +151,13 @@ OVH AI Endpoints standard last.
    uncensored models (DeepSeek V4.1 Flash Uncensored default, GLM 4.7 Flash
    Heretic), ~8 replies/day guest budget, ~1 min
    per reply, text tool protocol only (`tools: false`). Never first, never
-   burned by tests or doctor probes. On a cap the Worker parks until Venice's
-   UTC-day reset; a fresh browser/session does not change the Worker's egress
-   IP and cannot create more Venice guest allowance. The client also parks the
-   route locally and fails over to another authorized provider. No identity,
-   session, or IP rotation is used to evade the provider's daily cap.
+   burned by tests or doctor probes. Normal unpinned replies rotate DeepSeek/GLM
+   every 8 successful replies; failures and prewarm do not advance the batch.
+   on a cap the guest route PARKS until Venice's UTC-day reset; a fresh
+   browser/session does not change the Worker's egress IP or create more guest
+   allowance. The client parks the route locally and fails over to another
+   authorized provider. No identity, session, or IP rotation is used to evade
+   the provider's daily cap.
    No proxies or visitor-identity changes are used. Audit 475: guest
    identity is provider OR auth (gateway alias rows count), one guest
    call per turn across gateway + direct walks and re-walks (shared
