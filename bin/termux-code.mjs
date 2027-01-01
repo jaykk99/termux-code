@@ -238,7 +238,7 @@ import { matchSlashCommand, validBroUrl } from '../lib/slash-match.mjs';
 import { modelToolsLine, modelChangeNote, modelInfoLines, FREE_ROUTE_ORDER_LINE } from '../lib/model-info.mjs';
 import { capacityTodayLine, routesUsageLines, routesUsageJson } from '../lib/model-capacity.mjs';
 import { onlyTwoModelRows, onlyTwoRowLine, defaultModelRows, allModelRows, autoUncensoredRow, isAutoUncensoredModel, isAutoUncensoredPin, isStrictUncensoredModel, isNormalRouteModel, isDefaultUncensoredSeat } from '../lib/only-two-models.mjs';
-import { isVeniceTwoModel, isVeniceTwoPin, veniceTwoVirtualModel, veniceTwoPlan, veniceTwoAllOutText, VENICE_TWO_WARNING } from '../lib/venice-two.mjs';
+import { isVeniceTwoModel, isVeniceTwoPin, shouldUseVeniceTwoMode, veniceTwoVirtualModel, veniceTwoPlan, veniceTwoAllOutText, VENICE_TWO_WARNING } from '../lib/venice-two.mjs';
 import { autoUncensoredPlan, autoUncensoredAllOutLines, autoUncensoredAllOutText, autoAttemptPlainReason } from '../lib/auto-uncensored.mjs';
 import { recordHordeGlmAnswer } from '../lib/model-daily-plan.mjs';
 import { cloudflareStatus } from '../lib/cloudflare-keys.mjs';
@@ -16632,8 +16632,11 @@ async function main(workspaceOverride = null) {
       primary = autoPlan.eligible[0].model;
       pool = autoPlan.eligible.map((r) => r.model);
     }
-    const veniceTwoMode = !internal && (isVeniceTwoModel(primary) || isVeniceTwoModel(model)
-      || process.env.TERMUX_CODE_VENICE_TWO === '1');
+    const veniceTwoMode = shouldUseVeniceTwoMode({
+      internal, autoMode, primary, model,
+      forceEnv: process.env.TERMUX_CODE_VENICE_TWO === '1',
+      manuallyChosen: modelManuallyChosen,
+    });
     let veniceTwo = null;
     if (veniceTwoMode) {
       const veniceStatus = getVeniceGuestBuildStatus();
