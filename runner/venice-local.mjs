@@ -599,13 +599,12 @@ async function chatOnce(ident, { messages, prompt, model }) {
   if (outerface.status === 200 && outerface.text) {
     try {
       const j = JSON.parse(outerface.text);
-      const content = j?.choices?.[0]?.message?.content || j?.text || j?.response || outerface.text;
-      if (content && content.trim()) return { status: 200, text: content.trim() };
-    } catch {
-      if (outerface.text.trim()) return { status: 200, text: outerface.text.trim() };
-    }
+      // Only treat as success if there's actual message content
+      const content = j?.choices?.[0]?.message?.content || j?.text || j?.response || '';
+      if (content && content.trim() && !j?.modelId) return { status: 200, text: content.trim() };
+    } catch {}
   }
-  log(`#${ident.id} outerface status=${outerface.status}`);
+  log(`#${ident.id} outerface status=${outerface.status} (router, not completion)`);
   // Fallback to /api/v1 path
   const api = await pageFetch(ident, CFG.apiPath + '/chat/completions', {
     method: 'POST',
