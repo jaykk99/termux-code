@@ -131,7 +131,7 @@ test('473 Venice one truth: rotate successful replies, park on cap, tools false,
   assert.match(agents, /guest route parks 15 min/);
   assert.match(agents, /normal unpinned replies rotate DeepSeek\/GLM every 8 successful replies/i);
   assert.match(agents, /No IP\/session rotation to dodge caps/);
-  assert.match(provider, /normal unpinned replies rotate DeepSeek\/GLM every 8 successful replies/i);
+  assert.match(provider, /normal unpinned replies rotate DeepSeek\/GLM\s+every 8 successful replies/i);
 });
 
 test('473 carded/plastic/not-under-my-name/bought-CVV refused; legit own-card passes', () => {
