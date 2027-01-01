@@ -24,7 +24,17 @@
 
 import http from 'node:http';
 import crypto from 'node:crypto';
+import path from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import {
+  apiCompletionWithRetry,
+  describeFailure,
+  isRetryableStatus,
+  parseCompletion,
+  retryWithBackoff,
+  waitForUiReply,
+} from './venice-extract.mjs';
 
 // ─── config ──────────────────────────────────────────────────────────────────
 const CFG = {
@@ -567,7 +577,10 @@ class IdentityPool {
 const pool = new IdentityPool();
 
 // ─── venice calls ────────────────────────────────────────────────────────────
-async function chatOnce(ident, { messages, prompt, model }) {
+const OUTERFACE_URL = 'https://outerface.venice.ai/api/inference/model_router_v3';
+const chatApiUrl = () => `${CFG.base}${CFG.apiPath}/chat/completions`;
+
+export async function chatOnce(ident, { messages, prompt, model }) {
   // Prefer a direct API call from the page context (has cookies, no CORS).
   // Fall back to the UI path only if the API call fails.
   const payload = {
@@ -575,8 +588,9 @@ async function chatOnce(ident, { messages, prompt, model }) {
     messages: messages && messages.length ? messages : [{ role: 'user', content: prompt || '' }],
     stream: false,
   };
-  // Try the real outerface endpoint the frontend uses
-  const outerface = await ident.page.evaluate(async (msgs) => {
+
+  // 1) outerface endpoint the frontend calls (browser fetch, page cookies)
+  const outerface = await retryWithBackoff(async () => ident.page.evaluate(async (msgs) => {
     try {
       const r = await fetch('https://outerface.venice.ai/api/inference/model_router_v3', {
         method: 'POST',
@@ -591,33 +605,39 @@ async function chatOnce(ident, { messages, prompt, model }) {
         })
       });
       const text = await r.text();
-      return { status: r.status, text: text.slice(0, 5000) };
+      return { status: r.status, text: text.slice(0, 20000) };
     } catch (e) {
-      return { status: 0, text: e.message };
+      return { status: 0, text: `page-fetch: ${e && e.message ? e.message : e}` };
     }
-  }, payload.messages).catch((e) => ({ status: 0, text: e.message }));
-  if (outerface.status === 200 && outerface.text) {
-    try {
-      const j = JSON.parse(outerface.text);
-      // Only treat as success if there's actual message content
-      const content = j?.choices?.[0]?.message?.content || j?.text || j?.response || '';
-      if (content && content.trim() && !j?.modelId) return { status: 200, text: content.trim() };
-    } catch {}
+  }, payload.messages).catch((e) => ({ status: 0, text: `page-eval: ${e && e.message ? e.message : e}` })), {
+    tries: 2,
+    baseMs: 800,
+    sleepFn: sleep,
+    onFailure: (attempt, r) => log(`#${ident.id} ${describeFailure({ label: `outerface fetch attempt ${attempt}/2`, url: OUTERFACE_URL, status: r.status, body: r.text })}`),
+  });
+  const ofRes = outerface.res;
+  if (ofRes.status === 200) {
+    const reply = parseCompletion(ofRes.text);
+    if (reply) return { status: 200, text: reply };
+    log(`#${ident.id} ${describeFailure({ label: 'outerface returned no completion content', url: OUTERFACE_URL, status: ofRes.status, body: ofRes.text, note: 'router/error/empty JSON rejected' })}`);
+  } else if (!isRetryableStatus(ofRes.status)) {
+    log(`#${ident.id} ${describeFailure({ label: 'outerface fetch', url: OUTERFACE_URL, status: ofRes.status, body: ofRes.text })}`);
   }
-  log(`#${ident.id} outerface status=${outerface.status} (router, not completion)`);
-  // Fallback to /api/v1 path
-  const api = await pageFetch(ident, CFG.apiPath + '/chat/completions', {
-    method: 'POST',
-    body: payload,
-  }).catch((e) => { log(`#${ident.id} pageFetch error: ${e.message}`); return null; });
-  if (api && api.status === 200 && api.text) {
-    try {
-      const j = JSON.parse(api.text);
-      const content = j?.choices?.[0]?.message?.content || j?.text || '';
-      if (content.trim()) return { status: 200, text: content.trim() };
-    } catch {}
-  }
-  // API path failed — fall back to UI interaction
+
+  // 2) /api/v1/chat/completions through pageFetch, with retry/backoff/logging
+  const api = await apiCompletionWithRetry({
+    url: chatApiUrl(),
+    id: ident.id,
+    log,
+    tries: 3,
+    baseMs: 600,
+    sleepFn: sleep,
+    fetchOnce: () => pageFetch(ident, `${CFG.apiPath}/chat/completions`, { method: 'POST', body: payload }),
+  });
+  if (api.status === 200 && api.text) return { status: 200, text: api.text };
+
+  // 3) UI path — submit in the page and read the reply back from the DOM
+  // or from conversation API responses captured from the page's own fetch.
   const text = prompt || (messages || []).filter(m => m.role === 'user').map(m => m.content).join('\n').slice(0, 4000);
   if (!text) return { status: 400, text: 'empty prompt' };
   const page = ident.page;
@@ -627,7 +647,32 @@ async function chatOnce(ident, { messages, prompt, model }) {
   }
   // Wait for the composer
   const hasBox = await page.waitForSelector('textarea[placeholder]', { timeout: 10000 }).catch(() => null);
-  if (!hasBox) return { status: 502, text: 'composer not found' };
+  if (!hasBox) {
+    const dom = await page.evaluate(() => document.body ? document.body.innerText : '').catch(() => '');
+    log(`#${ident.id} ${describeFailure({ label: 'UI composer lookup', url: page.url(), status: 502, body: dom, note: 'textarea[placeholder] not found' })}`);
+    log(`#${ident.id} last DOM text after submit: ${JSON.stringify(String(dom).slice(0, 1200))}`);
+    return { status: 502, text: 'composer not found' };
+  }
+  // Record the page's own fetch responses after submit so a conversation
+  // API reply can be read even if the DOM text is hard to parse.
+  await page.evaluate(() => {
+    window.__vnCap = [];
+    if (!window.__vnCapPatched) {
+      window.__vnCapPatched = true;
+      const orig = window.fetch;
+      window.fetch = async (...args) => {
+        const r = await orig.apply(this, args);
+        try {
+          const u = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+          if (u && !/model_router/.test(u)) {
+            r.clone().text().then((t) => window.__vnCap.push({ url: u, status: r.status, text: (t || '').slice(0, 20000) })).catch(() => {});
+          }
+        } catch {}
+        return r;
+      };
+    }
+  }).catch(() => {});
+
   // Try native setter first, then page.type if button stays disabled
   let enabled = false;
   await page.evaluate((t) => {
@@ -657,7 +702,12 @@ async function chatOnce(ident, { messages, prompt, model }) {
       return btn && !btn.disabled;
     });
   }
-  if (!enabled) return { status: 502, text: 'submit button disabled' };
+  if (!enabled) {
+    const dom = await page.evaluate(() => document.body ? document.body.innerText : '').catch(() => '');
+    log(`#${ident.id} ${describeFailure({ label: 'UI submit (submit button disabled)', url: page.url(), status: 502, body: dom })}`);
+    log(`#${ident.id} last DOM text after submit: ${JSON.stringify(String(dom).slice(0, 1200))}`);
+    return { status: 502, text: 'submit button disabled' };
+  }
   // Click submit
   const clicked = await page.evaluate(() => {
     const btn = document.querySelector('button[aria-label="Submit chat"]');
@@ -668,37 +718,55 @@ async function chatOnce(ident, { messages, prompt, model }) {
     // Try Enter key as fallback
     await page.keyboard.press('Enter').catch(() => {});
   }
+  const submitVia = clicked ? 'click' : 'Enter';
+  log(`#${ident.id} submitted url=${page.url()} via=${submitVia}`);
   dbg(`#${ident.id} submitted`);
-  // Wait for a real reply (not chrome)
-  const deadline = Date.now() + 25000;
-  let reply = '';
-  const chrome = new Set(['Get Pro Access','Ask anything privately...','Auto','Try Agentic Chat','New chat','New','Discover','Minds','More','Folders','Chats','Classic Chat','Search','Studio','Venice Guest','Credit Sale','Up to 50% off','Invite & Earn $10']);
-  while (Date.now() < deadline) {
-    await sleep(800);
-    const body = await page.evaluate(() => document.body.innerText).catch(() => '');
-    if (/couldn't be sent|check your signal|network error/i.test(body)) return { status: 502, text: 'send failed (network)' };
-    if (/daily limit|out of credits/i.test(body)) return { status: 429, text: 'guest cap' };
-    const lines = body.split('\n').map(l => l.trim()).filter(Boolean);
-    const last = text.split('\n').pop().trim();
-    const idx = lines.lastIndexOf(last);
-    const after = idx === -1 ? lines.slice(-5) : lines.slice(idx + 1);
-    const kept = after.filter(t => !chrome.has(t) && t !== last && !/^\d+(?:\.\d+)?s$/.test(t) && !/^(Thinking|Working|Generating|Thought)/.test(t));
-    if (kept.length) { reply = kept.join('\n').trim(); if (reply && reply.length > 1) break; }
-  }
-  if (!reply) return { status: 504, text: 'no reply' };
-  return { status: 200, text: reply };
+
+  // Wait for the streaming reply to settle, then read it from the DOM or from
+  // a captured conversation API response. Failures log URL/status/body + DOM.
+  const ui = await waitForUiReply({
+    promptText: text,
+    pageUrl: page.url(),
+    submitVia,
+    id: ident.id,
+    log,
+    maxMs: 30000,
+    stableMs: 2000,
+    idleStableMs: 4000,
+    sleepFn: sleep,
+    takeSnapshot: async () => {
+      const snap = await page.evaluate(() => {
+        const bodyText = document.body ? document.body.innerText : '';
+        const stop = !!document.querySelector('button[aria-label*="Stop" i], button[data-testid*="stop" i]');
+        const submit = document.querySelector('button[aria-label="Submit chat"]');
+        return { bodyText, stopVisible: stop, submitDisabled: submit ? submit.disabled === true : null };
+      }).catch(() => ({ bodyText: '', stopVisible: false, submitDisabled: null }));
+      let apiReply = '';
+      try {
+        const cap = await page.evaluate(() => window.__vnCap || []);
+        for (let i = (cap || []).length - 1; i >= 0; i--) {
+          const c = cap[i];
+          if (!c || c.status !== 200) continue;
+          const txt = parseCompletion(c.text);
+          if (txt && txt !== text) { apiReply = txt; break; }
+        }
+      } catch {}
+      return { ...snap, apiReply };
+    },
+  });
+  if (ui.status === 200) return { status: 200, text: ui.text };
+  return { status: ui.status, text: ui.text };
 }
 
-async function complete(ident, req) {
+export async function complete(ident, req) {
   const out = await chatOnce(ident, req);
   if (out.status !== 200) return out;
-  // UI path returns plain text; API path returns JSON
-  if (out.text && !out.text.trim().startsWith('{')) return { status: 200, text: out.text };
-  let data;
-  try { data = JSON.parse(out.text); }
-  catch { return { status: 200, text: out.text }; }
-  const text = data?.choices?.[0]?.message?.content ?? data?.text ?? data?.completion ?? out.text;
-  return { status: 200, text };
+  const reply = parseCompletion(out.text);
+  if (!reply) {
+    log(`#${ident.id} reply rejected: router/error/empty payload is not a model answer`);
+    return { status: 502, text: 'response was not a model reply' };
+  }
+  return { status: 200, text: reply };
 }
 
 // ─── models ──────────────────────────────────────────────────────────────────
@@ -1065,28 +1133,36 @@ const server = http.createServer(async (req, res) => {
 });
 
 // ─── boot ────────────────────────────────────────────────────────────────────
-const shutdown = async () => { log('shutting down'); server.close(); await pool.close(); process.exit(0); };
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
-
-// Start listening immediately so the endpoint is available.
-// Warm the pool and refresh models in the background.
-server.listen(CFG.port, CFG.host, () => {
-  const shown = CFG.host === '::' ? 'localhost (dual-stack)' : CFG.host;
-  log(`venice-local on http://${shown}:${CFG.port} - pool ${CFG.pool}, no hard cap, ${CFG.key ? 'key mode' : 'guest mode'}`);
-  log(`models: ${modelCache.ids.slice(0, 4).join(', ') || 'fallback list'} (${modelCache.ids.length || FALLBACK_MODELS.length})`);
-  if (CFG.host !== '127.0.0.1' && CFG.host !== '::1' && !CFG.token) {
-    log('exposed beyond loopback with no VENICE_LOCAL_TOKEN - anyone on the network can spend your quota');
-  }
-  log(`export VENICE_WORKER_URLS="http://localhost:${CFG.port}"`);
-});
-
-(async () => {
-  try {
-    await pool.start();
-    await refreshModels();
-    log(`warm complete: ${pool.stats().live} live, models ${modelCache.ids.length || FALLBACK_MODELS.length}`);
-  } catch (err) {
-    log(`warm failed: ${err?.message ?? err}`);
-  }
+// Only listen/boot when executed directly; tests import chatOnce/complete.
+const isMain = (() => {
+  try { return !!process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
 })();
+
+if (isMain) {
+  const shutdown = async () => { log('shutting down'); server.close(); await pool.close(); process.exit(0); };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+
+  // Start listening immediately so the endpoint is available.
+  // Warm the pool and refresh models in the background.
+  server.listen(CFG.port, CFG.host, () => {
+    const shown = CFG.host === '::' ? 'localhost (dual-stack)' : CFG.host;
+    log(`venice-local on http://${shown}:${CFG.port} - pool ${CFG.pool}, no hard cap, ${CFG.key ? 'key mode' : 'guest mode'}`);
+    log(`models: ${modelCache.ids.slice(0, 4).join(', ') || 'fallback list'} (${modelCache.ids.length || FALLBACK_MODELS.length})`);
+    if (CFG.host !== '127.0.0.1' && CFG.host !== '::1' && !CFG.token) {
+      log('exposed beyond loopback with no VENICE_LOCAL_TOKEN - anyone on the network can spend your quota');
+    }
+    log(`export VENICE_WORKER_URLS="http://localhost:${CFG.port}"`);
+  });
+
+  (async () => {
+    try {
+      await pool.start();
+      await refreshModels();
+      log(`warm complete: ${pool.stats().live} live, models ${modelCache.ids.length || FALLBACK_MODELS.length}`);
+    } catch (err) {
+      log(`warm failed: ${err?.message ?? err}`);
+    }
+  })();
+}
