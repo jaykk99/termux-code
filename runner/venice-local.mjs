@@ -526,12 +526,15 @@ class IdentityPool {
 
   refill() {
     if (this.closed) return;
-    for (let i = 0; i < CFG.pool; i++) {
-      if (this.live.size + this.idle.length + this.waiters.length >= CFG.pool) break;
+    // Cap concurrent Chromium instances. On Termux extra browsers cause
+    // page-load timeouts and identity thrash.
+    const target = Math.min(CFG.pool, process.platform === 'android' ? 1 : CFG.pool);
+    while (this.live.size + this.idle.length < target && this.live.size < target) {
       this.spawn().then((id) => {
         const w = this.waiters.shift();
         if (w) w.deliver(id); else this.idle.push(id);
       }).catch(() => {});
+      break; // one at a time
     }
   }
 
@@ -611,8 +614,9 @@ async function chatOnce(ident, { messages, prompt, model }) {
   dbg(`#${ident.id} clicked=${clicked}`);
   if (!clicked) return { status: 502, text: 'submit button not found' };
 
-  // Wait for reply (look for text after the prompt that isn't the prompt itself)
-  const deadline = Date.now() + 40000;
+  // Wait for reply. Keep this under the outer request timeout so a slow
+  // identity can be discarded and the full task retried on a fresh one.
+  const deadline = Date.now() + 25000;
   let reply = '';
   while (Date.now() < deadline) {
     await sleep(800);
@@ -881,6 +885,7 @@ async function handleNative(req, res) {
     try { run = await runWithIdentity((ident, m) => complete(ident, { messages, prompt, model: m ?? model })); }
     finally { /* released below */ }
     pool.release(run.ident);
+    clearTimeout(guard);
     return json(res, 200, { text: run.out.text, model });
   }
 
@@ -922,6 +927,7 @@ async function handleOpenAI(req, res) {
     try { run = await runWithIdentity((ident, m) => complete(ident, { messages, prompt, model: m ?? model })); }
     finally { /* released below */ }
     pool.release(run.ident);
+    clearTimeout(guard);
     return json(res, 200, {
       id: `chatcmpl-${crypto.randomBytes(8).toString('hex')}`,
       object: 'chat.completion',
@@ -965,12 +971,12 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   dbg(`${req.method} ${url.pathname}`);
 
-  const reqDeadline = Date.now() + Math.min(CFG.maxWait, 35000);
+  const reqTimeout = Math.max(CFG.maxWait, 90000);
   const guard = setTimeout(() => {
     if (!res.headersSent) {
       try { json(res, 504, { error: { message: 'request timeout', type: 'timeout' } }); } catch {}
     }
-  }, 90000);
+  }, reqTimeout);
 
   try {
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/health')) {
