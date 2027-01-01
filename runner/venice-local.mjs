@@ -17,6 +17,7 @@
 // Knobs (all optional):
 //   HOST (default :: = dual-stack), PORT, VENICE_LOCAL_TOKEN,
 //   VENICE_POOL_SIZE, VENICE_MAX_WAIT_MS, VENICE_MAX_ROTATIONS,
+//   VENICE_REQUEST_TIMEOUT_MS, VENICE_REPLY_WAIT_MS,
 //   VENICE_IDENTITY_TTL_MS, VENICE_PROXIES, VENICE_DEBUG, VENICE_API_KEY
 //
 // VENICE_API_KEY is optional; if set it is used as the bearer and discovery
@@ -37,13 +38,16 @@ import {
 } from './venice-extract.mjs';
 
 // ─── config ──────────────────────────────────────────────────────────────────
+const REPLY_WAIT_MS = Math.max(90000, Number(process.env.VENICE_REPLY_WAIT_MS ?? 90000));
 const CFG = {
   host: process.env.HOST ?? '::',
   port: Number(process.env.PORT ?? 8787),
   token: process.env.VENICE_LOCAL_TOKEN ?? '',
   pool: Number(process.env.VENICE_POOL_SIZE ?? (process.platform === 'android' ? 2 : 3)),
-  maxRotations: Number(process.env.VENICE_MAX_ROTATIONS ?? 1000),
+  maxRotations: Number(process.env.VENICE_MAX_ROTATIONS ?? 3),
   maxWait: Number(process.env.VENICE_MAX_WAIT_MS ?? 120000),
+  requestTimeoutMs: Number(process.env.VENICE_REQUEST_TIMEOUT_MS ?? 180000),
+  replyWaitMs: REPLY_WAIT_MS,
   recycleMs: Number(process.env.VENICE_IDENTITY_TTL_MS ?? 900000),
   proxies: (process.env.VENICE_PROXIES ?? '').split(',').map((s) => s.trim()).filter(Boolean),
   base: 'https://venice.ai',
@@ -55,7 +59,7 @@ const CFG = {
   burstBackoff: 1200,
   maxBurst: 3,
   maxModelTries: 3,
-  firstChunkMs: 45000,
+  firstChunkMs: REPLY_WAIT_MS,
   pollMs: 40,
   fetchTimeoutMs: 25000,
 };
@@ -730,7 +734,7 @@ export async function chatOnce(ident, { messages, prompt, model }) {
     submitVia,
     id: ident.id,
     log,
-    maxMs: 30000,
+    maxMs: CFG.replyWaitMs,
     stableMs: 2000,
     idleStableMs: 4000,
     sleepFn: sleep,
@@ -818,18 +822,43 @@ function nextModel(current) {
 // ─── retry wrapper ───────────────────────────────────────────────────────────
 // Returns { out, ident } on success WITHOUT releasing the identity; the caller
 // releases or discards it. Throws CapExhausted when the pool gives out.
-async function runWithIdentity(fn, deadlineOverride) {
+export async function runWithIdentity(fn, deadlineOverride, poolImpl = pool) {
   const deadline = deadlineOverride ?? Date.now() + CFG.maxWait;
-  let rotations = 0;
+  const maxAttempts = Math.max(1, Number(CFG.maxRotations) || 3);
+  let attempts = 0;
   let model = null;
+  let lastOut = null;
+  let lastReason = '';
+  let lastIdent = null;
+
+  const gaveUp = (reason) => {
+    const out = lastOut ?? { status: 504, text: reason || 'no reply before deadline' };
+    const why = reason || lastReason || out.text || 'no reply';
+    log(`venice call gave up after ${attempts} attempts: ${why}`);
+    return { out, ident: lastIdent, attempts, failed: true, lastReason: why };
+  };
 
   for (;;) {
-    const ident = await pool.acquire(deadline);
+    if (Date.now() > deadline) return gaveUp(lastReason || 'no reply before deadline');
+    if (attempts >= maxAttempts) return gaveUp(lastReason || `attempt cap ${maxAttempts} reached`);
+
+    let ident;
+    try {
+      ident = await poolImpl.acquire(deadline);
+    } catch (err) {
+      const msg = String(err?.message ?? err);
+      lastReason = msg;
+      if (!lastOut) lastOut = { status: 504, text: msg };
+      return gaveUp(msg);
+    }
+    attempts++;
+    lastIdent = ident;
     dbg(`#${ident.id} acquired (uses=${ident.uses})`);
     let outcome = 'fail';
+    let out = null;
 
     try {
-      const out = await fn(ident, model);
+      out = await fn(ident, model);
       model = out?.model ?? model;
       const text = typeof out?.text === 'string' ? out.text : '';
       const ok = out?.status === 200 && (out?.stream === true || text.trim().length > 0);
@@ -842,51 +871,62 @@ async function runWithIdentity(fn, deadlineOverride) {
       else if (!ok) outcome = 'fail';
       else {
         ident.uses++;
-        pool.served++;
+        poolImpl.served++;
         noteClean(ident.uses);
-        return { out, ident };
+        return { out, ident, attempts, failed: false };
       }
     } catch (err) {
       dbg(`#${ident.id} threw at ${ident.uses} uses: ${textOf(err).slice(0, 160)}`);
       if (isHardCap(err)) noteHardCap(ident.uses + 1);
+      out = { status: 502, text: String(err?.message ?? err) };
       outcome = 'fail';
     }
+
+    const outStatus = Number(out?.status || 0);
+    const outText = typeof out?.text === 'string' ? out.text.trim() : '';
+    lastOut = {
+      ...(out && typeof out === 'object' ? out : {}),
+      status: outStatus && outStatus !== 200 ? outStatus : 502,
+      text: outText || (outcome === 'fail' ? 'no reply' : outcome),
+    };
+    lastReason = `${lastOut.status}: ${lastOut.text}`.slice(0, 240);
+    const isLast = attempts >= maxAttempts || Date.now() > deadline;
 
     switch (outcome) {
       case 'cap':
         // Real guest cap — lower the learned ceiling and rotate to a fresh identity
         noteHardCap(ident.uses + 1);
-        pool.discard(ident);
+        poolImpl.discard(ident);
+        lastIdent = null;
         break;
       case 'burst':
         noteBurst();
         if ((ident.bursts = (ident.bursts ?? 0) + 1) <= CFG.maxBurst) {
-          await sleep(CFG.burstBackoff * ident.bursts);
-          ident.busy = false;
-          pool.release(ident);
+          if (!isLast) await sleep(CFG.burstBackoff * ident.bursts);
+          poolImpl.release(ident);
         } else {
           ident.bursts = 0;
-          pool.discard(ident);
+          poolImpl.discard(ident);
         }
+        lastIdent = null;
         break;
       case 'model':
         if ((ident.modelTries = (ident.modelTries ?? 0) + 1) <= CFG.maxModelTries) {
-          ident.busy = false;
-          pool.release(ident);
+          poolImpl.release(ident);
         } else {
           ident.modelTries = 0;
-          pool.discard(ident);
+          poolImpl.discard(ident);
           modelCache.at = 0;
         }
+        lastIdent = null;
         break;
       default:
-        // Soft failure (no reply, composer missing, etc.) — rotate to a
-        // fresh identity without lowering the learned cap. The new identity
-        // starts at uses=0 with a full quota.
-        pool.discard(ident);
+        // Soft failure (no reply, composer missing, etc.). On the last attempt
+        // release the identity instead of discarding it.
+        if (isLast) poolImpl.release(ident);
+        else poolImpl.discard(ident);
+        lastIdent = null;
     }
-
-    if (++rotations > CFG.maxRotations && Date.now() > deadline) { log('rotation budget hit, continuing'); }
   }
 }
 
@@ -953,7 +993,7 @@ function startSse(res) {
   });
 }
 
-async function streamBody(res, ident, first, onText) {
+async function streamBody(res, ident, first, onText, deadline = 0) {
   let closed = false;
   res.on('close', () => { closed = true; });
 
@@ -963,6 +1003,7 @@ async function streamBody(res, ident, first, onText) {
   let idle = Date.now();
   for (;;) {
     if (closed) { await abortStream(ident); return 'aborted'; }
+    if (deadline && Date.now() > deadline) { await abortStream(ident); return 'request deadline passed'; }
     const st = await drain(ident);
     if (st.gone) return 'gone';
     if (st.chunks?.length) {
@@ -975,68 +1016,124 @@ async function streamBody(res, ident, first, onText) {
   }
 }
 
-async function handleNative(req, res) {
+function failureStatus(run) {
+  const st = Number(run?.out?.status || 0);
+  return st >= 300 && st <= 599 ? st : 502;
+}
+
+function failureBody(run, label = 'venice call failed') {
+  const outText = typeof run?.out?.text === 'string' ? run.out.text.trim() : '';
+  const lastReason = run?.lastReason || outText || 'no reply';
+  return {
+    error: {
+      message: `${label}: ${lastReason}`,
+      attempts: run?.attempts ?? 0,
+      lastReason,
+    },
+  };
+}
+
+function catchFailure(err) {
+  const msg = String(err?.message ?? err);
+  return { out: { status: 502, text: msg }, failed: true, attempts: 0, lastReason: msg, ident: null };
+}
+
+export async function handleNative(req, res, deps = {}) {
+  const runWith = deps.runWithIdentity ?? runWithIdentity;
+  const poolRef = deps.pool ?? pool;
+  const modelsFn = deps.models ?? models;
   const body = await readBody(req);
   const prompt = body.prompt ?? toPrompt(body.messages);
   if (!prompt) return json(res, 400, { error: 'prompt required' });
   const messages = body.messages ?? [{ role: 'user', content: prompt }];
-  const model = body.model ?? (await models())[0];
+  const model = body.model ?? (await modelsFn())[0];
   const stream = body.stream === true;
+  const responseDeadline = Date.now() + CFG.requestTimeoutMs;
 
   if (!stream) {
     let run;
-    try { run = await runWithIdentity((ident, m) => complete(ident, { messages, prompt, model: m ?? model })); }
-    finally { /* released below */ }
-    pool.release(run.ident);
-    return json(res, 200, { text: run.out.text, model });
+    try { run = await runWith((ident, m) => complete(ident, { messages, prompt, model: m ?? model })); }
+    catch (err) { run = catchFailure(err); }
+    if (run.ident) poolRef.release(run.ident);
+    const text = typeof run.out?.text === 'string' ? run.out.text : '';
+    if (run.failed || run.out?.status !== 200 || !text.trim()) {
+      return json(res, failureStatus(run), failureBody(run));
+    }
+    return json(res, 200, { text, model });
   }
 
-  startSse(res);
   let run;
   try {
-    run = await runWithIdentity(async (ident, m) => {
+    run = await runWith(async (ident, m) => {
       const auth = await authFor(ident);
       if (!auth) return { status: 401, text: 'no guest credential resolved' };
       const out = await openStream(ident, { model: m ?? model, messages, prompt, stream: true, temperature: 0.9 });
       return out.status === 401 || out.status === 403 ? ((ident.auth = null), out) : out;
     });
   } catch (err) {
-    res.write(`data: ${JSON.stringify({ error: String(err.message ?? err) })}\n\n`);
-    res.write('data: [DONE]\n\n');
-    return res.end();
+    return json(res, 502, failureBody(catchFailure(err)));
+  }
+  if (run.failed || !(run.out?.status === 200 && run.out?.stream === true)) {
+    if (run.ident) poolRef.release(run.ident);
+    return json(res, failureStatus(run), failureBody(run));
   }
 
+  startSse(res);
   const how = await streamBody(res, run.ident, run.out.first, (t) => {
     if (t) res.write(`data: ${JSON.stringify({ text: t })}\n\n`);
-  });
-  if (how === 'done') { pool.release(run.ident); }
-  else if (how === 'aborted') { pool.discard(run.ident); return; }
-  else { pool.discard(run.ident); res.write(`data: ${JSON.stringify({ error: how })}\n\n`); }
+  }, responseDeadline);
+  if (how === 'done') { poolRef.release(run.ident); }
+  else if (how === 'aborted') { poolRef.discard(run.ident); return; }
+  else { poolRef.discard(run.ident); res.write(`data: ${JSON.stringify({ error: how })}\n\n`); }
   res.write('data: [DONE]\n\n');
   res.end();
 }
 
-async function handleOpenAI(req, res) {
+export async function handleOpenAI(req, res, deps = {}) {
+  const runWith = deps.runWithIdentity ?? runWithIdentity;
+  const poolRef = deps.pool ?? pool;
+  const modelsFn = deps.models ?? models;
   const body = await readBody(req);
   const messages = body.messages ?? [];
   const prompt = toPrompt(messages);
   if (!prompt) return json(res, 400, { error: { message: 'messages required' } });
-  const model = body.model ?? (await models())[0];
+  const model = body.model ?? (await modelsFn())[0];
   const stream = body.stream === true;
+  const responseDeadline = Date.now() + CFG.requestTimeoutMs;
 
   if (!stream) {
     let run;
-    try { run = await runWithIdentity((ident, m) => complete(ident, { messages, prompt, model: m ?? model })); }
-    finally { /* released below */ }
-    pool.release(run.ident);
+    try { run = await runWith((ident, m) => complete(ident, { messages, prompt, model: m ?? model })); }
+    catch (err) { run = catchFailure(err); }
+    if (run.ident) poolRef.release(run.ident);
+    const text = typeof run.out?.text === 'string' ? run.out.text : '';
+    if (run.failed || run.out?.status !== 200 || !text.trim()) {
+      return json(res, failureStatus(run), failureBody(run));
+    }
     return json(res, 200, {
       id: `chatcmpl-${crypto.randomBytes(8).toString('hex')}`,
       object: 'chat.completion',
       created: Math.floor(Date.now() / 1000),
       model,
-      choices: [{ index: 0, message: { role: 'assistant', content: run.out.text }, finish_reason: 'stop' }],
+      choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
     });
+  }
+
+  let run;
+  try {
+    run = await runWith(async (ident, m) => {
+      const auth = await authFor(ident);
+      if (!auth) return { status: 401, text: 'no guest credential resolved' };
+      const out = await openStream(ident, { model: m ?? model, messages, prompt, stream: true, temperature: 0.9 });
+      return out.status === 401 || out.status === 403 ? ((ident.auth = null), out) : out;
+    });
+  } catch (err) {
+    return json(res, 502, failureBody(catchFailure(err)));
+  }
+  if (run.failed || !(run.out?.status === 200 && run.out?.stream === true)) {
+    if (run.ident) poolRef.release(run.ident);
+    return json(res, failureStatus(run), failureBody(run));
   }
 
   startSse(res);
@@ -1044,26 +1141,11 @@ async function handleOpenAI(req, res) {
   const frame = (delta, extra = {}) =>
     res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, delta, ...extra }] })}\n\n`);
 
-  let run;
-  try {
-    run = await runWithIdentity(async (ident, m) => {
-      const auth = await authFor(ident);
-      if (!auth) return { status: 401, text: 'no guest credential resolved' };
-      const out = await openStream(ident, { model: m ?? model, messages, prompt, stream: true, temperature: 0.9 });
-      return out.status === 401 || out.status === 403 ? ((ident.auth = null), out) : out;
-    });
-  } catch (err) {
-    frame({ role: 'assistant', content: '' });
-    res.write(`data: ${JSON.stringify({ error: { message: String(err.message ?? err) } })}\n\n`);
-    res.write('data: [DONE]\n\n');
-    return res.end();
-  }
-
   frame({ role: 'assistant', content: '' });
-  const how = await streamBody(res, run.ident, run.out.first, (t) => { if (t) frame({ content: t }); });
-  if (how === 'done') pool.release(run.ident);
-  else if (how === 'aborted') { pool.discard(run.ident); return; }
-  else { pool.discard(run.ident); res.write(`data: ${JSON.stringify({ error: { message: how } })}\n\n`); }
+  const how = await streamBody(res, run.ident, run.out.first, (t) => { if (t) frame({ content: t }); }, responseDeadline);
+  if (how === 'done') poolRef.release(run.ident);
+  else if (how === 'aborted') { poolRef.discard(run.ident); return; }
+  else { poolRef.discard(run.ident); res.write(`data: ${JSON.stringify({ error: { message: how } })}\n\n`); }
   res.write('data: [DONE]\n\n');
   res.end();
 }
@@ -1072,12 +1154,22 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   dbg(`${req.method} ${url.pathname}`);
 
-  const reqTimeout = Math.max(CFG.maxWait, 90000);
+  const reqTimeout = CFG.requestTimeoutMs;
   const guard = setTimeout(() => {
-    if (!res.headersSent) {
-      try { json(res, 504, { error: { message: 'request timeout', type: 'timeout' } }); } catch {}
-    }
+    try {
+      if (res.writableEnded) return;
+      if (!res.headersSent) {
+        json(res, 504, { error: { message: 'request timeout', type: 'timeout', attempts: 0, lastReason: 'request deadline passed' } });
+      } else if (String(res.getHeader?.('content-type') || '').includes('text/event-stream')) {
+        res.write(`data: ${JSON.stringify({ error: { message: 'request timeout', type: 'timeout' } })}\n\n`);
+        res.write('data: [DONE]\n\n');
+        res.end();
+      } else {
+        res.end();
+      }
+    } catch {}
   }, reqTimeout);
+  if (typeof res.on === 'function') res.on('finish', () => clearTimeout(guard));
 
   try {
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/health')) {

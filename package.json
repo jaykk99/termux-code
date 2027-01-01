@@ -544,6 +544,7 @@
     "tests/at-least-test-count-2026-12-31.test.mjs",
     "tests/round40-uncensored-reliability-2027-01-01.test.mjs",
     "tests/round41-step-label-pin-2027-01-01.test.mjs",
-    "tests/round42-venice-extract-2027-01-01.test.mjs"
+    "tests/round42-venice-extract-2027-01-01.test.mjs",
+    "tests/round43-venice-deadline-2027-01-01.test.mjs"
   ]
 }
