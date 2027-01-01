@@ -575,11 +575,42 @@ async function chatOnce(ident, { messages, prompt, model }) {
     messages: messages && messages.length ? messages : [{ role: 'user', content: prompt || '' }],
     stream: false,
   };
+  // Try the real outerface endpoint the frontend uses
+  const outerface = await ident.page.evaluate(async (msgs) => {
+    try {
+      const r = await fetch('https://outerface.venice.ai/api/inference/model_router_v3', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          text: msgs.map(m => m.content).join('\n'),
+          has_image: false,
+          messages: msgs.map(m => ({ role: m.role || 'user', content: m.content })),
+          tokenCount: 0,
+          image_source: 'NONE'
+        })
+      });
+      const text = await r.text();
+      return { status: r.status, text: text.slice(0, 5000) };
+    } catch (e) {
+      return { status: 0, text: e.message };
+    }
+  }, payload.messages).catch((e) => ({ status: 0, text: e.message }));
+  if (outerface.status === 200 && outerface.text) {
+    try {
+      const j = JSON.parse(outerface.text);
+      const content = j?.choices?.[0]?.message?.content || j?.text || j?.response || outerface.text;
+      if (content && content.trim()) return { status: 200, text: content.trim() };
+    } catch {
+      if (outerface.text.trim()) return { status: 200, text: outerface.text.trim() };
+    }
+  }
+  log(`#${ident.id} outerface status=${outerface.status}`);
+  // Fallback to /api/v1 path
   const api = await pageFetch(ident, CFG.apiPath + '/chat/completions', {
     method: 'POST',
     body: payload,
   }).catch((e) => { log(`#${ident.id} pageFetch error: ${e.message}`); return null; });
-  if (api) log(`#${ident.id} pageFetch status=${api.status} text=${(api.text||'').slice(0,100)}`);
   if (api && api.status === 200 && api.text) {
     try {
       const j = JSON.parse(api.text);
