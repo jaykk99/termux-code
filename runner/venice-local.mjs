@@ -2,21 +2,25 @@
 // runner/venice-local.mjs
 //
 // Local Venice runner. Anonymous guest flow, no API key. Rotates browser
-// identities so the ~8/day guest cap never parks you.
+// identities so the guest cap rotates with them, and routes every upstream
+// call through the page so cookies, cf_clearance, TLS fingerprint and the
+// context proxy all apply.
 //
-//   pkg install chromium nodejs-lts                       # Termux only
+//   pkg install chromium nodejs-lts
 //   export PUPPETEER_SKIP_DOWNLOAD=1 PUPPETEER_EXECUTABLE_PATH=$(command -v chromium)
 //   npm i puppeteer
-//   node runner/venice-local.mjs                          # http://127.0.0.1:8787
+//   node runner/venice-local.mjs
 //
 // Routes: GET / (health+models), GET /stats, GET /doctor, GET /v1/models,
 //         POST / (native), POST /chat/completions, POST /v1/chat/completions
 //
 // Knobs (all optional):
-//   PORT, HOST, VENICE_POOL_SIZE, VENICE_MAX_WAIT_MS, VENICE_MAX_ROTATIONS,
+//   HOST (default :: = dual-stack), PORT, VENICE_LOCAL_TOKEN,
+//   VENICE_POOL_SIZE, VENICE_MAX_WAIT_MS, VENICE_MAX_ROTATIONS,
 //   VENICE_IDENTITY_TTL_MS, VENICE_PROXIES, VENICE_DEBUG, VENICE_API_KEY
 //
-// VENICE_API_KEY is optional; if set it is used directly and discovery is skipped.
+// VENICE_API_KEY is optional; if set it is used as the bearer and discovery
+// is skipped. Traffic still goes through the browser.
 
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -24,65 +28,85 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 // ─── config ──────────────────────────────────────────────────────────────────
 const CFG = {
-  host: process.env.HOST ?? '127.0.0.1',
+  host: process.env.HOST ?? '::',
   port: Number(process.env.PORT ?? 8787),
+  token: process.env.VENICE_LOCAL_TOKEN ?? '',
   pool: Number(process.env.VENICE_POOL_SIZE ?? (process.platform === 'android' ? 2 : 3)),
   maxRotations: Number(process.env.VENICE_MAX_ROTATIONS ?? 8),
   maxWait: Number(process.env.VENICE_MAX_WAIT_MS ?? 120000),
   recycleMs: Number(process.env.VENICE_IDENTITY_TTL_MS ?? 900000),
   proxies: (process.env.VENICE_PROXIES ?? '').split(',').map((s) => s.trim()).filter(Boolean),
-  base: process.env.VENICE_BASE ?? 'https://venice.ai',
-  api: process.env.VENICE_API_BASE ?? 'https://api.venice.ai/api/v1',
+  base: 'https://venice.ai',
+  apiPath: '/api/v1',
   key: process.env.VENICE_API_KEY ?? '',
   stateFile: new URL('./.rotation-state.json', import.meta.url).pathname,
   debug: process.env.VENICE_DEBUG === '1',
   maxBody: 8 * 1024 * 1024,
+  burstBackoff: 1200,
+  maxBurst: 3,
+  maxModelTries: 3,
+  firstChunkMs: 45000,
+  pollMs: 40,
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const dbg = (...a) => CFG.debug && console.log(new Date().toISOString(), '[debug]', ...a);
 const pick = (arr, seed) => arr[seed % arr.length];
+const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 
 // ─── learned cap ─────────────────────────────────────────────────────────────
 const state = (() => {
   try { return JSON.parse(readFileSync(CFG.stateFile, 'utf8')); }
-  catch { return { cap: 8, ok: 0, hits: 0 }; }
+  catch { return { cap: 8, ok: 0, hits: 0, bursts: 0 }; }
 })();
 let saveTimer = null;
 function persist() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { try { writeFileSync(CFG.stateFile, JSON.stringify(state)); } catch {} }, 500);
 }
-const capLimit = () => Math.max(2, Math.min(state.cap, 12));
-function noteCap(hitAt) {
-  state.hits++;
-  state.cap = Math.max(2, Math.min(state.cap, hitAt - 1));
+const capLimit = () => clamp(state.cap ?? 8, 2, 12);
+
+// only the daily/guest cap moves the learned ceiling; bursts never shrink it
+function noteHardCap(hitAt) {
+  state.hits = (state.hits ?? 0) + 1;
+  state.cap = clamp(hitAt - 1, 2, 12);
+  persist();
+}
+function noteBurst() {
+  state.bursts = (state.bursts ?? 0) + 1;
   persist();
 }
 function noteClean(uses) {
-  state.ok++;
-  if (uses >= capLimit() && state.hits > 0) { state.cap = Math.min(12, state.cap + 1); persist(); }
+  state.ok = (state.ok ?? 0) + 1;
+  if (state.hits > 0 && uses >= capLimit()) state.cap = clamp(state.cap + 1, 2, 12);
+  persist();
 }
 
 // ─── classification ──────────────────────────────────────────────────────────
-const CAP_MARKERS = [
+const HARD_CAP = [
   /guest (?:limit|quota|cap)/i,
   /daily (?:limit|quota|cap)/i,
   /limit (?:reached|exceeded)/i,
   /out of (?:free )?(?:messages|replies)/i,
   /sign in to continue/i,
   /create an account to/i,
-  /rate.?limit/i,
-  /too many requests/i,
+  /quota exhausted/i,
 ];
-const AUTH_MARKERS = [/unauthorized/i, /invalid (?:api )?key/i, /token (?:expired|invalid)/i];
-const CHALLENGE_MARKERS = [/just a moment/i, /cf-challenge/i, /checking your browser/i, /enable javascript and cookies/i];
+const BURST = [/rate.?limit/i, /too many requests/i];
+const AUTH = [/unauthorized/i, /invalid (?:api )?key/i, /token (?:expired|invalid)/i, /no guest credential/i];
+const CHALLENGE = [/just a moment/i, /cf-challenge/i, /checking your browser/i, /enable javascript and cookies/i, /attention required/i];
+const MODEL = [/unknown model/i, /invalid model/i, /model .{0,40}not (?:found|supported)/i, /no such model/i];
 
 const textOf = (x) => (x && typeof x === 'object' ? x.body ?? x.text ?? x.message ?? JSON.stringify(x) : String(x ?? ''));
-const isCap = (x) => (x && (x.status === 429 || x.statusCode === 429)) || CAP_MARKERS.some((re) => re.test(textOf(x)));
-const isAuth = (x) => (x && (x.status === 401 || x.statusCode === 401)) || AUTH_MARKERS.some((re) => re.test(textOf(x)));
-const isChallenge = (x) => CHALLENGE_MARKERS.some((re) => re.test(textOf(x)));
+const statusOf = (x) => (x && typeof x === 'object' ? x.status ?? x.statusCode : null);
+const match = (res, x) => res.some((re) => re.test(textOf(x)));
+
+const isHardCap = (x) => statusOf(x) === 429 && (match(HARD_CAP, x) || !match(BURST, x) && match(HARD_CAP, x)) || match(HARD_CAP, x);
+const isBurst = (x) => statusOf(x) === 429 && !match(HARD_CAP, x);
+const isAuth = (x) => statusOf(x) === 401 || match(AUTH, x);
+const isChallenge = (x) => match(CHALLENGE, x);
+const isModelErr = (x) => (statusOf(x) === 400 || statusOf(x) === 404) && match(MODEL, x);
 
 class CapExhausted extends Error {
   constructor(n) { super(`guest cap after ${n} rotations`); this.status = 429; }
@@ -101,14 +125,32 @@ const UA_ANDROID = [
 const UA_POOL = process.platform === 'android' ? UA_ANDROID : UA_DESKTOP;
 const TZ_POOL = ['America/New_York', 'America/Chicago', 'Europe/Berlin', 'Europe/London', 'Asia/Tokyo', 'Australia/Sydney'];
 
-const fpScript = (seed) => `(() => {
+const fpScript = (seed, ua) => {
+  const ver = (ua.match(/Chrome\/(\d+)/) || [0, '131'])[1];
+  const mobile = /Android|Mobile/i.test(ua);
+  const plat = mobile ? 'Android' : 'Linux';
+  return `(() => {
   let s = ${seed >>> 0};
   const rnd = () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296;
   const def = (o, k, g) => { try { Object.defineProperty(o, k, { get: g, configurable: true }); } catch {} };
+  const brands = [
+    { brand: 'Chromium', version: '${ver}' },
+    { brand: 'Google Chrome', version: '${ver}' },
+    { brand: 'Not_A Brand', version: '24' },
+  ];
   def(Navigator.prototype, 'webdriver', () => false);
   def(Navigator.prototype, 'hardwareConcurrency', () => [4, 8, 12][Math.floor(rnd() * 3)]);
   def(Navigator.prototype, 'deviceMemory', () => [4, 8][Math.floor(rnd() * 2)]);
   def(Navigator.prototype, 'languages', () => ['en-US', 'en']);
+  def(Navigator.prototype, 'userAgentData', () => ({
+    brands, mobile: ${mobile}, platform: '${plat}',
+    getHighEntropyValues: async () => ({
+      brands, mobile: ${mobile}, platform: '${plat}', platformVersion: '6.1.0',
+      architecture: 'x86', bitness: '64', model: '', uaFullVersion: '${ver}.0.0.0',
+      fullVersionList: brands,
+    }),
+    toJSON: () => ({ brands, mobile: ${mobile}, platform: '${plat}' }),
+  }));
   def(Screen.prototype, 'colorDepth', () => 24);
   const jitter = (v) => (v + Math.floor(rnd() * 5) - 2) & 255;
   const orig = HTMLCanvasElement.prototype.toDataURL;
@@ -130,10 +172,94 @@ const fpScript = (seed) => `(() => {
     return gp.call(this, p);
   };
 })();`;
+};
+
+// ─── page transport ──────────────────────────────────────────────────────────
+// Everything upstream runs inside the page: same origin, cookies, cf_clearance,
+// proxy, TLS fingerprint. Nothing leaves from undici.
+
+const DRAIN_SRC = () => {
+  const s = window.__vn;
+  if (!s) return { gone: true };
+  const c = s.chunks;
+  s.chunks = [];
+  return { status: s.status, done: s.done, err: s.err, chunks: c };
+};
+
+async function pageFetch(ident, path, { method = 'GET', body = null, accept = 'application/json' } = {}) {
+  return ident.page.evaluate(async (p, m, b, a) => {
+    try {
+      const r = await fetch(p, {
+        method: m,
+        credentials: 'include',
+        headers: { accept: a, ...(b ? { 'content-type': 'application/json' } : {}) },
+        body: b ? JSON.stringify(b) : undefined,
+      });
+      return { status: r.status, text: (await r.text()).slice(0, 200000) };
+    } catch (e) {
+      return { status: 0, text: `page-fetch: ${e && e.message ? e.message : e}` };
+    }
+  }, path, method, body, accept);
+}
+
+async function openStream(ident, payload) {
+  const started = await ident.page.evaluate((p, body) => {
+    const s = { chunks: [], done: false, status: 0, err: null, reader: null, aborted: false };
+    window.__vn = s;
+    fetch(p, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+      body: JSON.stringify(body),
+    }).then(async (r) => {
+      s.status = r.status;
+      if (!r.ok) { s.err = (await r.text()).slice(0, 20000); s.done = true; return; }
+      const rd = r.body.getReader();
+      s.reader = rd;
+      const dec = new TextDecoder();
+      for (;;) {
+        const { value, done } = await rd.read();
+        if (done) break;
+        s.chunks.push(dec.decode(value, { stream: true }));
+      }
+      s.done = true;
+    }).catch((e) => { s.err = `page-stream: ${e && e.message ? e.message : e}`; s.done = true; });
+    return true;
+  }, `${CFG.apiPath}/chat/completions`, payload).catch((e) => ({ status: 0, text: String(e) }));
+
+  if (started && started.status === 0) return { status: 0, text: started.text };
+
+  const deadline = Date.now() + CFG.firstChunkMs;
+  let acc = '';
+  for (;;) {
+    const st = await ident.page.evaluate(DRAIN_SRC).catch(() => ({ gone: true }));
+    if (st.gone) return { status: 502, text: 'page navigated away' };
+    if (st.status) {
+      acc += (st.chunks || []).join('');
+      if (st.status !== 200) return { status: st.status, text: (st.err || acc).slice(0, 20000) };
+      if (acc.length || st.done) return { status: 200, stream: true, ident, first: acc, done: st.done };
+    }
+    if (Date.now() > deadline) return { status: 504, text: 'no first chunk' };
+    await sleep(CFG.pollMs);
+  }
+}
+
+async function drain(ident) {
+  const st = await ident.page.evaluate(DRAIN_SRC).catch(() => ({ gone: true }));
+  if (st.gone) return { gone: true };
+  return st;
+}
+
+async function abortStream(ident) {
+  await ident.page.evaluate(() => {
+    const s = window.__vn;
+    if (!s) return;
+    s.aborted = true;
+    try { s.reader && s.reader.cancel(); } catch {}
+  }).catch(() => {});
+}
 
 // ─── guest auth resolution ───────────────────────────────────────────────────
-// Venice mints a guest credential into the page. We read it back, probe
-// candidates, and fall back to mint endpoints. One result cached per identity.
 const TOKEN_RE = /^[A-Za-z0-9._~+/-]{24,}$/;
 const KEYISH_RE = /key|token|jwt|auth|guest|session|anon|bearer/i;
 
@@ -158,14 +284,22 @@ function tokenCandidates(entries) {
   return [...out].slice(0, 40);
 }
 
-async function probe(token, ident) {
-  try {
-    const res = await fetch(`${CFG.api}/models?type=text`, {
-      headers: { authorization: `Bearer ${token}`, ...identHeaders(ident) },
-      signal: AbortSignal.timeout(12000),
-    });
-    return res.status === 200;
-  } catch { return false; }
+// A 200 here is not proof of a valid credential, so the first real chat call
+// still invalidates on 401 and forces rediscovery.
+async function probe(ident, token) {
+  const out = await pageFetch(ident, `${CFG.apiPath}/models?type=text`);
+  if (out.status === 200) return { ok: true, cookieMode: !token };
+  if (!token) return { ok: false };
+  const hdr = await ident.page.evaluate(async (p, t) => {
+    try {
+      const r = await fetch(p, {
+        credentials: 'include',
+        headers: { accept: 'application/json', authorization: `Bearer ${t}` },
+      });
+      return r.status;
+    } catch { return 0; }
+  }, `${CFG.apiPath}/models?type=text`, token).catch(() => 0);
+  return { ok: hdr === 200, cookieMode: false };
 }
 
 async function discoverAuth(ident) {
@@ -178,7 +312,6 @@ async function discoverAuth(ident) {
         for (let i = 0; i < store.length; i++) {
           const k = store.key(i);
           if (!k) continue;
-          if (!/key|token|jwt|auth|guest|session|anon|bearer/i.test(k)) continue;
           out.push({ tag, k, v: (store.getItem(k) ?? '').slice(0, 6000) });
         }
       } catch {}
@@ -189,21 +322,28 @@ async function discoverAuth(ident) {
     return out;
   }).catch(() => []);
 
-  // httpOnly cookies are invisible to document.cookie
   const jar = await ident.page.cookies().catch(() => []);
-  for (const c of jar) if (KEYISH_RE.test(c.name)) entries.push({ tag: 'httpOnly', k: c.name, v: c.value });
+  for (const c of jar) entries.push({ tag: 'httpOnly', k: c.name, v: c.value });
+  ident.cookieNames = jar.map((c) => c.name);
+
+  // cookie-only mode first: the anonymous app may never send a bearer at all
+  const bare = await probe(ident, null);
+  if (bare.ok) {
+    dbg(`identity #${ident.id}: cookie-only auth accepted`);
+    return { token: '', source: 'cookies' };
+  }
 
   const named = entries.filter((e) => KEYISH_RE.test(e.k) || KEYISH_RE.test(e.v.slice(0, 24)));
   dbg(`identity #${ident.id}: ${entries.length} storage entries, ${named.length} token-shaped`);
 
   for (const token of tokenCandidates(named.length ? named : entries)) {
-    if (await probe(token, ident)) {
-      dbg(`identity #${ident.id}: accepted credential (${token.slice(0, 12)}…)`);
+    const r = await probe(ident, token);
+    if (r.ok) {
+      dbg(`identity #${ident.id}: accepted credential (${token.slice(0, 12)}...)`);
       return { token, source: 'discovered' };
     }
   }
 
-  // mint endpoints, newest-first guesses
   const MINT = [
     ['POST', '/api/v1/api_keys', {}],
     ['POST', '/api/auth/guest', {}],
@@ -215,17 +355,19 @@ async function discoverAuth(ident) {
       try {
         const r = await fetch(p, {
           method: m,
+          credentials: 'include',
           headers: b ? { 'content-type': 'application/json' } : {},
           body: b ? JSON.stringify(b) : undefined,
-          credentials: 'include',
         });
         if (!r.ok) return null;
         const text = await r.text();
-        const found = text.match(/"?(?:apiKey|api_key|key|token|jwt)"?\s*:\s*"([^"]{24,})"/);
+        const found = text.match(/"(?:apiKey|api_key|key|token|jwt)"\s*:\s*"([^"]{24,})"/);
         return found ? found[1] : null;
       } catch { return null; }
     }, method, path, body).catch(() => null);
-    if (token && (await probe(token, ident))) {
+    if (!token) continue;
+    const r = await probe(ident, token);
+    if (r.ok) {
       dbg(`identity #${ident.id}: minted via ${method} ${path}`);
       return { token, source: `mint:${path}` };
     }
@@ -240,17 +382,6 @@ async function authFor(ident) {
   if (!found) return null;
   ident.auth = { ...found, exp: Date.now() + 20 * 60 * 1000 };
   return ident.auth;
-}
-
-function identHeaders(ident) {
-  return {
-    'content-type': 'application/json',
-    accept: 'application/json',
-    origin: CFG.base,
-    referer: `${CFG.base}/`,
-    'user-agent': ident.ua,
-    'accept-language': 'en-US,en;q=0.9',
-  };
 }
 
 // ─── pool ────────────────────────────────────────────────────────────────────
@@ -269,24 +400,28 @@ class IdentityPool {
   async launch() {
     if (this.browser) return this.browser;
     const { default: puppeteer } = await import('puppeteer');
-    const execPath = process.env.PUPPETEER_EXECUTABLE_PATH || undefined;
-    if (process.platform === 'android' && !execPath) {
-      throw new Error('On Termux set PUPPETEER_EXECUTABLE_PATH=$(command -v chromium) after: pkg install chromium');
-    }
-    try {
-      this.browser = await puppeteer.launch({
-        headless: 'shell',
-        executablePath: execPath,
-        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-blink-features=AutomationControlled'],
-      });
-    } catch (err) {
-      throw new Error(`puppeteer launch failed: ${err.message}. On Termux: pkg install chromium && export PUPPETEER_SKIP_DOWNLOAD=1 PUPPETEER_EXECUTABLE_PATH=$(command -v chromium)`);
-    }
+    this.browser = await puppeteer.launch({
+      headless: true,
+      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-blink-features=AutomationControlled',
+      ],
+    });
     this.browser.on('disconnected', () => {
       this.browser = null;
       if (!this.closed) setTimeout(() => this.refill(), 1000);
     });
     return this.browser;
+  }
+
+  async start() {
+    await this.launch();
+    const warm = Array.from({ length: CFG.pool }, () =>
+      this.spawn().then((id) => this.idle.push(id)).catch((e) => dbg(`warm spawn failed: ${e.message}`)));
+    await Promise.all(warm);
   }
 
   async spawn() {
@@ -299,17 +434,18 @@ class IdentityPool {
     catch { ctx = await browser.createBrowserContext(); }
 
     const page = await ctx.newPage();
-    const ident = { id: ++this.seq, ctx, page, uses: 0, busy: false, born: Date.now(), proxy, ua: pick(UA_POOL, seed), auth: null };
+    const ua = pick(UA_POOL, seed);
+    const ident = { id: ++this.seq, ctx, page, uses: 0, busy: false, born: Date.now(), proxy, ua, auth: null, cookieNames: [] };
 
-    await page.evaluateOnNewDocument(fpScript(seed));
-    await page.setUserAgent(ident.ua);
+    await page.evaluateOnNewDocument(fpScript(seed, ua));
+    await page.setUserAgent(ua);
     await page.setViewport({ width: 1280 + (seed % 160), height: 800 + (seed % 120) });
     await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
     try { await page.emulateTimezone(pick(TZ_POOL, seed)); } catch {}
 
     try {
       await page.goto(CFG.base, { waitUntil: 'domcontentloaded', timeout: 45000 });
-      if (isChallenge(await page.content())) await sleep(2500);
+      for (let i = 0; i < 3 && isChallenge(await page.content().catch(() => '')); i++) await sleep(2000);
       await sleep(600 + (seed % 1400));
     } catch (err) { dbg(`warm-up failed on #${ident.id}: ${err.message}`); }
 
@@ -332,24 +468,41 @@ class IdentityPool {
 
     const hit = take();
     if (hit) return hit;
-    if (this.live.size < CFG.pool) { const id = await this.spawn(); id.busy = true; return id; }
+    if (this.live.size < CFG.pool) {
+      const id = await this.spawn();
+      id.busy = true;
+      return id;
+    }
 
     const wait = Math.max(1000, deadline - Date.now());
-    const id = await Promise.race([new Promise((r) => this.waiters.push(r)), sleep(wait).then(() => null)]);
-    if (!id) throw new CapExhausted(this.rotations);
-    id.busy = true;
-    return id;
+    return new Promise((resolve, reject) => {
+      const waiter = { done: false, deliver: null };
+      const timer = setTimeout(() => {
+        if (waiter.done) return;
+        waiter.done = true;
+        this.waiters = this.waiters.filter((w) => w !== waiter);
+        reject(new CapExhausted(this.rotations));
+      }, wait);
+      waiter.deliver = (id) => {
+        if (waiter.done) return;
+        waiter.done = true;
+        clearTimeout(timer);
+        resolve(id);
+      };
+      this.waiters.push(waiter);
+    });
   }
 
   release(ident) {
     ident.busy = false;
     if (ident.uses >= capLimit() || this.stale(ident)) return this.discard(ident);
     const w = this.waiters.shift();
-    if (w) return w(ident);
+    if (w) return w.deliver(ident);
     this.idle.push(ident);
   }
 
   discard(ident) {
+    if (!this.live.has(ident)) return;
     this.live.delete(ident);
     this.rotations++;
     ident.ctx.close().catch(() => {});
@@ -362,15 +515,21 @@ class IdentityPool {
       if (this.live.size + this.idle.length + this.waiters.length >= CFG.pool) break;
       this.spawn().then((id) => {
         const w = this.waiters.shift();
-        if (w) w(id); else this.idle.push(id);
+        if (w) w.deliver(id); else this.idle.push(id);
       }).catch(() => {});
     }
   }
 
   stats() {
     return {
-      live: this.live.size, idle: this.idle.length, waiting: this.waiters.length,
-      rotations: this.rotations, served: this.served, learnedCap: capLimit(), pool: CFG.pool,
+      live: this.live.size,
+      idle: this.idle.length,
+      waiting: this.waiters.length,
+      rotations: this.rotations,
+      served: this.served,
+      learnedCap: capLimit(),
+      pool: CFG.pool,
+      proxies: CFG.proxies.length,
     };
   }
 
@@ -384,137 +543,159 @@ class IdentityPool {
 const pool = new IdentityPool();
 
 // ─── venice calls ────────────────────────────────────────────────────────────
-async function veniceOnce(ident, { messages, prompt, model, stream }) {
+async function chatOnce(ident, { messages, prompt, model }) {
   const auth = await authFor(ident);
   if (!auth) return { status: 401, text: 'no guest credential resolved' };
 
-  const headers = { ...identHeaders(ident), authorization: `Bearer ${auth.token}` };
-  if (stream) headers.accept = 'text/event-stream';
+  const payload = { model, messages, stream: false, temperature: 0.9 };
+  if (prompt) payload.prompt = prompt;
 
-  let res;
-  try {
-    res = await fetch(`${CFG.api}/chat/completions`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ model, messages, prompt, stream, temperature: { max_temperature: 0.9 } }),
-      signal: AbortSignal.timeout(180000),
-    });
-  } catch (err) {
-    return { status: 502, text: `network: ${err.message}` };
-  }
-
-  if (res.status !== 200) {
-    const body = await res.text().catch(() => '');
-    if (isAuth({ status: res.status, text: body })) ident.auth = null;
-    return { status: res.status, text: body, raw: res };
-  }
-  return { status: 200, raw: res };
-}
-
-async function complete(ident, req) {
-  const out = await veniceOnce(ident, { ...req, stream: false });
-  if (out.status !== 200) return out;
-  let data;
-  try { data = await out.raw.json(); }
-  catch { return { status: 502, text: 'unparseable json' }; }
-  const text = data?.choices?.[0]?.message?.content ?? data?.text ?? data?.completion ?? '';
-  return { status: 200, text, raw: data };
-}
-
-async function completeStream(ident, req) {
-  const out = await veniceOnce(ident, { ...req, stream: true });
-  if (out.status !== 200) return out;
-
-  const reader = out.raw.body.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
-
-  // pull the first event so a dead stream still rotates instead of hanging
-  while (!buf.includes('\n')) {
-    const { value, done } = await reader.read();
-    if (done) return { status: 502, text: 'empty stream' };
-    buf += dec.decode(value, { stream: true });
-    if (buf.length > 65536) break;
-  }
-  if (isCap(buf) || isAuth(buf)) return { status: 200, text: buf, capped: true };
-
-  return { status: 200, reader, dec, buf };
-}
-
-function sseText(chunk) {
-  if (!chunk) return '';
-  let out = '';
-  for (const line of chunk.split('\n')) {
-    const t = line.trim();
-    if (!t.startsWith('data:')) continue;
-    const payload = t.slice(5).trim();
-    if (!payload || payload === '[DONE]') continue;
+  const out = await ident.page.evaluate(async (p, body, tok) => {
     try {
-      const j = JSON.parse(payload);
-      out += j?.choices?.[0]?.delta?.content ?? j?.choices?.[0]?.text ?? j?.text ?? '';
-    } catch {}
-  }
+      const r = await fetch(p, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json',
+          ...(tok ? { authorization: `Bearer ${tok}` } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+      return { status: r.status, text: (await r.text()).slice(0, 400000) };
+    } catch (e) {
+      return { status: 0, text: `page-chat: ${e && e.message ? e.message : e}` };
+    }
+  }, `${CFG.apiPath}/chat/completions`, payload, auth.token).catch((e) => ({ status: 0, text: String(e) }));
+
+  if (out.status === 401 || out.status === 403) ident.auth = null;
+  if (out.status === 0) return { status: 502, text: out.text };
   return out;
 }
 
+async function complete(ident, req) {
+  const out = await chatOnce(ident, req);
+  if (out.status !== 200) return out;
+  let data;
+  try { data = JSON.parse(out.text); }
+  catch { return { status: 502, text: 'unparseable json' }; }
+  const text = data?.choices?.[0]?.message?.content ?? data?.text ?? data?.completion ?? '';
+  return { status: 200, text };
+}
+
+// ─── models ──────────────────────────────────────────────────────────────────
+const FALLBACK_MODELS = [
+  'venice-uncensored',
+  'venice-uncensored-1-2',
+  'deepseek-v3.2',
+  'qwen3-235b-a22b',
+  'llama-3.3-70b',
+  'mistral-small-3-2-24b',
+];
+let modelCache = { at: 0, ids: [] };
+let modelCursor = 0;
+
+async function refreshModels() {
+  if (Date.now() - modelCache.at < 10 * 60 * 1000 && modelCache.ids.length) return modelCache.ids;
+  const out = await runWithIdentity(async (ident) => {
+    const auth = await authFor(ident);
+    if (!auth) return { status: 401, text: 'no auth' };
+    const res = await pageFetch(ident, `${CFG.apiPath}/models?type=text`);
+    if (res.status !== 200) return res;
+    try {
+      const data = JSON.parse(res.text);
+      const ids = (data?.data ?? data?.models ?? []).map((m) => m?.id ?? m?.name).filter(Boolean);
+      return { status: 200, text: 'ok', ids };
+    } catch { return { status: 502, text: 'bad model list' }; }
+  }).catch((e) => ({ status: 500, text: e.message }));
+
+  if (out?.out?.ids?.length) modelCache = { at: Date.now(), ids: out.out.ids };
+  if (out?.ident) pool.release(out.ident);
+  return modelCache.ids;
+}
+
+async function models() {
+  const live = await refreshModels();
+  if (live.length) return live;
+  if (!modelCache.ids.length) modelCache = { at: Date.now(), ids: FALLBACK_MODELS };
+  return modelCache.ids;
+}
+
+function nextModel(current) {
+  const list = modelCache.ids.length ? modelCache.ids : FALLBACK_MODELS;
+  modelCursor = (modelCursor + 1) % list.length;
+  const next = list[modelCursor];
+  return next === current ? list[(modelCursor + 1) % list.length] : next;
+}
+
 // ─── retry wrapper ───────────────────────────────────────────────────────────
-async function runWithIdentity(fn) {
-  const deadline = Date.now() + CFG.maxWait;
+// Returns { out, ident } on success WITHOUT releasing the identity; the caller
+// releases or discards it. Throws CapExhausted when the pool gives out.
+async function runWithIdentity(fn, deadlineOverride) {
+  const deadline = deadlineOverride ?? Date.now() + CFG.maxWait;
   let rotations = 0;
+  let model = null;
 
   for (;;) {
     const ident = await pool.acquire(deadline);
-    let retry = false;
+    let outcome = 'fail';
 
     try {
-      const out = await fn(ident);
+      const out = await fn(ident, model);
+      model = out?.model ?? model;
       const text = typeof out?.text === 'string' ? out.text : '';
+      const ok = out?.status === 200 && (out?.stream === true || text.trim().length > 0);
 
-      if (isCap(out) || isChallenge(out)) { noteCap(Math.max(2, ident.uses + 1)); retry = true; }
-      else if (out?.status === 200 && !out?.stream && !text.trim()) { retry = true; }
-      else if (out?.status !== 200) { retry = true; }
+      if (isChallenge(out)) outcome = 'challenge';
+      else if (isHardCap(out)) outcome = 'cap';
+      else if (isAuth(out)) { ident.auth = null; outcome = 'auth'; }
+      else if (isBurst(out)) outcome = 'burst';
+      else if (isModelErr(out)) outcome = 'model';
+      else if (!ok) outcome = 'fail';
       else {
         ident.uses++;
         pool.served++;
         noteClean(ident.uses);
-        pool.release(ident);
-        return out;
+        return { out, ident };
       }
     } catch (err) {
-      dbg(`#${ident.id} failed at ${ident.uses} uses: ${textOf(err).slice(0, 160)}`);
-      if (isCap(err)) noteCap(Math.max(2, ident.uses + 1));
-      retry = true;
+      dbg(`#${ident.id} threw at ${ident.uses} uses: ${textOf(err).slice(0, 160)}`);
+      if (isHardCap(err)) noteHardCap(ident.uses + 1);
+      outcome = 'fail';
     }
 
-    if (retry) {
-      pool.discard(ident);
-      if (++rotations > CFG.maxRotations && Date.now() > deadline) throw new CapExhausted(rotations);
+    switch (outcome) {
+      case 'cap':
+        noteHardCap(ident.uses + 1);
+        pool.discard(ident);
+        break;
+      case 'burst':
+        noteBurst();
+        if ((ident.bursts = (ident.bursts ?? 0) + 1) <= CFG.maxBurst) {
+          await sleep(CFG.burstBackoff * ident.bursts);
+          ident.busy = false;
+          pool.release(ident);
+        } else {
+          ident.bursts = 0;
+          pool.discard(ident);
+        }
+        break;
+      case 'model':
+        if ((ident.modelTries = (ident.modelTries ?? 0) + 1) <= CFG.maxModelTries) {
+          ident.busy = false;
+          pool.release(ident);
+        } else {
+          ident.modelTries = 0;
+          pool.discard(ident);
+          modelCache.at = 0;
+        }
+        break;
+      default:
+        pool.discard(ident);
     }
+
+    if (++rotations > CFG.maxRotations && Date.now() > deadline) throw new CapExhausted(rotations);
   }
-}
-
-// ─── models ──────────────────────────────────────────────────────────────────
-const FALLBACK_MODELS = ['deepseek-v4-1-flash-uncensored', 'glm-5-3-flash-uncensored', 'venice-uncensored-1-2', 'deepseek-v3.2', 'mistral-small-3-2-24b-instruct'];
-let modelCache = { at: 0, ids: FALLBACK_MODELS };
-
-async function models() {
-  if (Date.now() - modelCache.at < 10 * 60 * 1000) return modelCache.ids;
-  try {
-    const out = await runWithIdentity(async (ident) => {
-      const auth = await authFor(ident);
-      if (!auth) return { status: 401, text: 'no auth' };
-      const res = await fetch(`${CFG.api}/models?type=text`, {
-        headers: { ...identHeaders(ident), authorization: `Bearer ${auth.token}` },
-        signal: AbortSignal.timeout(15000),
-      });
-      if (res.status !== 200) return { status: res.status, text: await res.text() };
-      const data = await res.json();
-      const ids = (data?.data ?? data?.models ?? []).map((m) => m?.id ?? m?.name).filter(Boolean);
-      return { status: 200, text: 'ok', ids };
-    });
-    if (out.ids?.length) modelCache = { at: Date.now(), ids: out.ids };
-  } catch (err) { dbg(`model refresh failed: ${err.message}`); }
-  return modelCache.ids;
 }
 
 // ─── http ────────────────────────────────────────────────────────────────────
@@ -522,6 +703,14 @@ function json(res, code, obj) {
   const body = JSON.stringify(obj);
   res.writeHead(code, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
   res.end(body);
+}
+
+function authorized(req) {
+  if (!CFG.token) return true;
+  const h = req.headers.authorization ?? '';
+  const t = h.replace(/^Bearer\s+/i, '').trim() || (req.headers['x-local-token'] ?? '');
+  if (t.length !== CFG.token.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(t), Buffer.from(CFG.token));
 }
 
 function readBody(req) {
@@ -543,106 +732,196 @@ function readBody(req) {
 }
 
 const toPrompt = (messages = []) =>
-  messages.map((m) => (m.role === 'system' ? `System: ${m.content}` : m.role === 'assistant' ? `Assistant: ${m.content}` : m.content)).join('\n\n');
+  messages
+    .map((m) => (m.role === 'system' ? `System: ${m.content}` : m.role === 'assistant' ? `Assistant: ${m.content}` : m.content))
+    .join('\n\n');
+
+function sseText(chunk) {
+  if (!chunk) return '';
+  let out = '';
+  for (const line of chunk.split('\n')) {
+    const t = line.trim();
+    if (!t.startsWith('data:')) continue;
+    const payload = t.slice(5).trim();
+    if (!payload || payload === '[DONE]') continue;
+    try {
+      const j = JSON.parse(payload);
+      out += j?.choices?.[0]?.delta?.content ?? j?.choices?.[0]?.text ?? j?.text ?? '';
+    } catch {}
+  }
+  return out;
+}
+
+function startSse(res) {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream',
+    'cache-control': 'no-cache',
+    connection: 'keep-alive',
+    'x-accel-buffering': 'no',
+  });
+}
+
+async function streamBody(res, ident, first, onText) {
+  let closed = false;
+  res.on('close', () => { closed = true; });
+
+  let carry = first;
+  if (carry) onText(sseText(carry));
+
+  let idle = Date.now();
+  for (;;) {
+    if (closed) { await abortStream(ident); return 'aborted'; }
+    const st = await drain(ident);
+    if (st.gone) return 'gone';
+    if (st.chunks?.length) {
+      idle = Date.now();
+      for (const c of st.chunks) onText(sseText(c));
+    }
+    if (st.done) return 'done';
+    if (Date.now() - idle > CFG.firstChunkMs) { await abortStream(ident); return 'stalled'; }
+    await sleep(CFG.pollMs);
+  }
+}
 
 async function handleNative(req, res) {
   const body = await readBody(req);
   const prompt = body.prompt ?? toPrompt(body.messages);
-  const model = body.model ?? 'venice-uncensored';
-  const stream = body.stream === true;
   if (!prompt) return json(res, 400, { error: 'prompt required' });
-
   const messages = body.messages ?? [{ role: 'user', content: prompt }];
+  const model = body.model ?? (await models())[0];
+  const stream = body.stream === true;
 
   if (!stream) {
-    const out = await runWithIdentity((ident) => complete(ident, { messages, prompt, model }));
-    return json(res, 200, { text: out.text, model });
+    let run;
+    try { run = await runWithIdentity((ident, m) => complete(ident, { messages, prompt, model: m ?? model })); }
+    finally { /* released below */ }
+    pool.release(run.ident);
+    return json(res, 200, { text: run.out.text, model });
   }
 
-  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
-  const first = await runWithIdentity((ident) => completeStream(ident, { messages, prompt, model }));
-  const write = (t) => { if (t) res.write(`data: ${JSON.stringify({ text: t })}\n\n`); };
-  write(sseText(first.buf));
-
-  let reader = first.reader;
-  let dec = first.dec;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    write(sseText(dec.decode(value, { stream: true })));
+  startSse(res);
+  let run;
+  try {
+    run = await runWithIdentity(async (ident, m) => {
+      const auth = await authFor(ident);
+      if (!auth) return { status: 401, text: 'no guest credential resolved' };
+      const out = await openStream(ident, { model: m ?? model, messages, prompt, stream: true, temperature: 0.9 });
+      return out.status === 401 || out.status === 403 ? ((ident.auth = null), out) : out;
+    });
+  } catch (err) {
+    res.write(`data: ${JSON.stringify({ error: String(err.message ?? err) })}\n\n`);
+    res.write('data: [DONE]\n\n');
+    return res.end();
   }
+
+  const how = await streamBody(res, run.ident, run.out.first, (t) => {
+    if (t) res.write(`data: ${JSON.stringify({ text: t })}\n\n`);
+  });
+  if (how === 'done') { pool.release(run.ident); }
+  else if (how === 'aborted') { pool.discard(run.ident); return; }
+  else { pool.discard(run.ident); res.write(`data: ${JSON.stringify({ error: how })}\n\n`); }
   res.write('data: [DONE]\n\n');
   res.end();
 }
 
 async function handleOpenAI(req, res) {
   const body = await readBody(req);
-  const model = body.model ?? 'venice-uncensored';
   const messages = body.messages ?? [];
   const prompt = toPrompt(messages);
   if (!prompt) return json(res, 400, { error: { message: 'messages required' } });
+  const model = body.model ?? (await models())[0];
   const stream = body.stream === true;
 
   if (!stream) {
-    const out = await runWithIdentity((ident) => complete(ident, { messages, prompt, model }));
+    let run;
+    try { run = await runWithIdentity((ident, m) => complete(ident, { messages, prompt, model: m ?? model })); }
+    finally { /* released below */ }
+    pool.release(run.ident);
     return json(res, 200, {
       id: `chatcmpl-${crypto.randomBytes(8).toString('hex')}`,
       object: 'chat.completion',
       created: Math.floor(Date.now() / 1000),
       model,
-      choices: [{ index: 0, message: { role: 'assistant', content: out.text }, finish_reason: 'stop' }],
+      choices: [{ index: 0, message: { role: 'assistant', content: run.out.text }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
     });
   }
 
-  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+  startSse(res);
   const id = `chatcmpl-${crypto.randomBytes(8).toString('hex')}`;
-  const frame = (delta) => res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, delta }] })}\n\n`);
+  const frame = (delta, extra = {}) =>
+    res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, delta, ...extra }] })}\n\n`);
 
-  const first = await runWithIdentity((ident) => completeStream(ident, { messages, prompt, model }));
-  frame({ role: 'assistant', content: sseText(first.buf) });
-  let reader = first.reader;
-  let dec = first.dec;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    const t = sseText(dec.decode(value, { stream: true }));
-    if (t) frame({ content: t });
+  let run;
+  try {
+    run = await runWithIdentity(async (ident, m) => {
+      const auth = await authFor(ident);
+      if (!auth) return { status: 401, text: 'no guest credential resolved' };
+      const out = await openStream(ident, { model: m ?? model, messages, prompt, stream: true, temperature: 0.9 });
+      return out.status === 401 || out.status === 403 ? ((ident.auth = null), out) : out;
+    });
+  } catch (err) {
+    frame({ role: 'assistant', content: '' });
+    res.write(`data: ${JSON.stringify({ error: { message: String(err.message ?? err) } })}\n\n`);
+    res.write('data: [DONE]\n\n');
+    return res.end();
   }
+
+  frame({ role: 'assistant', content: '' });
+  const how = await streamBody(res, run.ident, run.out.first, (t) => { if (t) frame({ content: t }); });
+  if (how === 'done') pool.release(run.ident);
+  else if (how === 'aborted') { pool.discard(run.ident); return; }
+  else { pool.discard(run.ident); res.write(`data: ${JSON.stringify({ error: { message: how } })}\n\n`); }
   res.write('data: [DONE]\n\n');
   res.end();
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${CFG.host}:${CFG.port}`);
-  const route = `${req.method} ${url.pathname}`;
-  dbg(route);
+  const url = new URL(req.url, 'http://localhost');
+  dbg(`${req.method} ${url.pathname}`);
 
   try {
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/health')) {
       return json(res, 200, {
-        ok: true, service: 'venice-local', guest: !CFG.key,
-        models: await models(), stats: pool.stats(),
+        ok: true,
+        service: 'venice-local',
+        guest: !CFG.key,
+        auth: CFG.token ? 'token' : 'open',
+        models: await models(),
+        stats: pool.stats(),
       });
     }
+
     if (req.method === 'GET' && url.pathname === '/stats') return json(res, 200, pool.stats());
+
     if (req.method === 'GET' && url.pathname === '/doctor') {
-      const probe = await runWithIdentity(async (ident) => {
+      const probeRun = await runWithIdentity(async (ident) => {
         const auth = await authFor(ident);
-        if (!auth) return { status: 401, text: 'no credential' };
-        const out = await complete(ident, { messages: [{ role: 'user', content: 'Reply with OK.' }], prompt: 'Reply with OK.', model: 'deepseek-v4-1-flash-uncensored' });
-        return { ...out, source: auth.source };
-      }).catch((e) => ({ status: 500, text: e.message }));
-      return json(res, 200, { chromium: process.env.PUPPETEER_EXECUTABLE_PATH || 'bundled', probe, stats: pool.stats() });
+        if (!auth) return { status: 401, text: 'no credential', cookieNames: ident.cookieNames };
+        const out = await complete(ident, { messages: [{ role: 'user', content: 'Reply with OK.' }], model: 'venice-uncensored' });
+        return { ...out, source: auth.source, cookieNames: ident.cookieNames };
+      }).catch((e) => ({ out: { status: 500, text: e.message }, ident: null }));
+      if (probeRun.ident) pool.release(probeRun.ident);
+      return json(res, 200, {
+        chromium: process.env.PUPPETEER_EXECUTABLE_PATH || 'bundled',
+        proxyPool: CFG.proxies.length,
+        listener: `${CFG.host}:${CFG.port}`,
+        probe: probeRun.out,
+        stats: pool.stats(),
+      });
     }
+
     if (req.method === 'GET' && (url.pathname === '/v1/models' || url.pathname === '/models')) {
       const ids = await models();
       return json(res, 200, { object: 'list', data: ids.map((id) => ({ id, object: 'model', owned_by: 'venice' })) });
     }
-    if (req.method === 'POST' && (url.pathname === '/chat/completions' || url.pathname === '/v1/chat/completions')) {
-      return await handleOpenAI(req, res);
+
+    if (req.method === 'POST') {
+      if (!authorized(req)) return json(res, 401, { error: { message: 'local token required' } });
+      if (url.pathname === '/chat/completions' || url.pathname === '/v1/chat/completions') return await handleOpenAI(req, res);
+      if (url.pathname === '/') return await handleNative(req, res);
     }
-    if (req.method === 'POST' && url.pathname === '/') return await handleNative(req, res);
+
     return json(res, 404, { error: 'not found' });
   } catch (err) {
     if (res.headersSent) { try { res.end(); } catch {} return; }
@@ -656,8 +935,15 @@ const shutdown = async () => { log('shutting down'); server.close(); await pool.
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
-pool.refill();
+await pool.start();
+await refreshModels();
+
 server.listen(CFG.port, CFG.host, () => {
-  log(`venice-local on http://${CFG.host}:${CFG.port} — pool ${CFG.pool}, learned cap ${capLimit()}, ${CFG.key ? 'key mode' : 'guest mode'}`);
-  log(`export VENICE_WORKER_URLS="http://${CFG.host}:${CFG.port}"`);
+  const shown = CFG.host === '::' ? 'localhost (dual-stack)' : CFG.host;
+  log(`venice-local on http://${shown}:${CFG.port} - pool ${CFG.pool}, learned cap ${capLimit()}, ${CFG.key ? 'key mode' : 'guest mode'}`);
+  log(`models: ${modelCache.ids.slice(0, 4).join(', ') || 'fallback list'} (${modelCache.ids.length || FALLBACK_MODELS.length})`);
+  if (CFG.host !== '127.0.0.1' && CFG.host !== '::1' && !CFG.token) {
+    log('exposed beyond loopback with no VENICE_LOCAL_TOKEN - anyone on the network can spend your quota');
+  }
+  log(`export VENICE_WORKER_URLS="http://localhost:${CFG.port}"`);
 });
