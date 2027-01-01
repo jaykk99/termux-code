@@ -578,7 +578,8 @@ async function chatOnce(ident, { messages, prompt, model }) {
   const api = await pageFetch(ident, CFG.apiPath + '/chat/completions', {
     method: 'POST',
     body: payload,
-  }).catch(() => null);
+  }).catch((e) => { log(`#${ident.id} pageFetch error: ${e.message}`); return null; });
+  if (api && api.status !== 200) log(`#${ident.id} pageFetch status=${api.status}`);
   if (api && api.status === 200 && api.text) {
     try {
       const j = JSON.parse(api.text);
