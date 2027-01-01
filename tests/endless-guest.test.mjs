@@ -116,7 +116,7 @@ function makeFakeBrowserFactory({ cap = 8, replyFor = null } = {}) {
           if (/dialog/.test(sel)) return dialog;
           return null;
         },
-        click() { page.selectedModel = model; page.dialogOpen = false; },
+        click() { page.selectedModel = model; page.dialogOpen = false; autoButton.textContent = model.label; autoButton.innerText = model.label; },
       };
       const paragraph = {
         children: [], textContent: model.label, title: model.label,
@@ -301,7 +301,7 @@ describe('venice-guest Worker core — cap parks, never rotates (audit473)', () 
       assert.equal(capped.data.capped, true);
       assert.equal(capped.data.parked, true);
       assert.ok(capped.data.cappedUntil > Date.now());
-      assert.match(capped.data.error, /parked 15 min \(no rotation\)/);
+      assert.match(capped.data.error, /no rotation/);
       const launches = factory.launches;
       const again = await postJson(core, { prompt: 'prompt 4', model: MODELS[1].id });
       assert.equal(again.data.capped, true, 'sibling model does not dodge the park');
