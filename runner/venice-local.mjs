@@ -269,11 +269,19 @@ class IdentityPool {
   async launch() {
     if (this.browser) return this.browser;
     const { default: puppeteer } = await import('puppeteer');
-    this.browser = await puppeteer.launch({
-      headless: 'shell',
-      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-blink-features=AutomationControlled'],
-    });
+    const execPath = process.env.PUPPETEER_EXECUTABLE_PATH || undefined;
+    if (process.platform === 'android' && !execPath) {
+      throw new Error('On Termux set PUPPETEER_EXECUTABLE_PATH=$(command -v chromium) after: pkg install chromium');
+    }
+    try {
+      this.browser = await puppeteer.launch({
+        headless: 'shell',
+        executablePath: execPath,
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-blink-features=AutomationControlled'],
+      });
+    } catch (err) {
+      throw new Error(`puppeteer launch failed: ${err.message}. On Termux: pkg install chromium && export PUPPETEER_SKIP_DOWNLOAD=1 PUPPETEER_EXECUTABLE_PATH=$(command -v chromium)`);
+    }
     this.browser.on('disconnected', () => {
       this.browser = null;
       if (!this.closed) setTimeout(() => this.refill(), 1000);
