@@ -559,7 +559,21 @@ const pool = new IdentityPool();
 
 // ─── venice calls ────────────────────────────────────────────────────────────
 async function chatOnce(ident, { messages, prompt, model }) {
-  const text = prompt || (messages || []).filter(m => m.role === 'user').map(m => m.content).join('\n').slice(0, 4000);
+  // Always build the full task from the complete messages array so a rotated
+  // identity (new quota) still sees the entire original request / history.
+  let text = '';
+  if (Array.isArray(messages) && messages.length) {
+    text = messages
+      .map((m) => {
+        const role = m.role || 'user';
+        const c = typeof m.content === 'string' ? m.content : (Array.isArray(m.content) ? m.content.map(x => x.text || x).join('') : '');
+        return role === 'system' ? `System: ${c}` : role === 'assistant' ? `Assistant: ${c}` : c;
+      })
+      .filter(Boolean)
+      .join('\n\n')
+      .slice(0, 8000);
+  }
+  if (!text && prompt) text = String(prompt).slice(0, 8000);
   if (!text) return { status: 400, text: 'empty prompt' };
 
   const page = ident.page;
