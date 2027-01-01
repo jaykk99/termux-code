@@ -397,7 +397,7 @@ async function veniceOnce(ident, { messages, prompt, model, stream }) {
 
   if (res.status !== 200) {
     const body = await res.text().catch(() => '');
-    if (isAuth(res.status)) ident.auth = null;
+    if (isAuth({ status: res.status, text: body })) ident.auth = null;
     return { status: res.status, text: body, raw: res };
   }
   return { status: 200, raw: res };
@@ -464,7 +464,7 @@ async function runWithIdentity(fn) {
 
       if (isCap(out) || isChallenge(out)) { noteCap(Math.max(2, ident.uses + 1)); retry = true; }
       else if (out?.status === 200 && !out?.stream && !text.trim()) { retry = true; }
-      else if (out?.status !== 200 && out?.status !== 200) { retry = true; }
+      else if (out?.status !== 200) { retry = true; }
       else {
         ident.uses++;
         pool.served++;
