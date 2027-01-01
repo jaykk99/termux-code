@@ -23,7 +23,7 @@ import { completionState, completionLine } from '../lib/completion-state.mjs';
 import { recordSummaryFile, recordSummaryCheck, staleSummaryChecks } from '../lib/task-summary.mjs';
 import { routeTableLines, formatStepRouteLine, slowSliceReason, slowSlicePlanLine } from '../lib/route-table.mjs';
 import { recordReportStep, recordReportRoute, recordReportSideWork, routeSkipReportReason, hasTaskReport, taskReportText, workspaceFilesSnapshot, REPORT_REL_PATH } from '../lib/task-report.mjs';
-import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged, readPlainTestFileBody, plainNodeTestEvidence, readNodeTestSource, testEvidenceWithSource } from '../lib/verify.mjs';
+import { detectVerifyCommand, verifyFallbackCommands, wroteFiles, pathsFromCall, exitCodeOf, failureMessage, syntaxCheckChangedFiles, syntaxFailureMessage, timeoutDiagnosisMessage, observedCheckStatus, isVacuousCheckOutput, localCheckStatus, isSyntaxOnlyCommand, focusedNodeCheckStatus, focusedIsWholeProject, verifyWrittenFile, isTestFilePath, plannedLocalCheck, checkDefinitionSnapshot, checkDefinitionTampered, snapshotArtifacts, artifactsChanged, readPlainTestFileBody, plainNodeTestEvidence, readNodeTestSource, testEvidenceWithSource, chooseTaskCheckCommand } from '../lib/verify.mjs';
 import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox, pinnedHordeCallBudgetMs, stepBudgetCapMs, prewarmVeniceGuest } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus, isGuestModel, collectServedIdentities, uncensoredOnlyRoutes } from '../lib/models.mjs';
@@ -1526,17 +1526,23 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
   } else if (opts.verbose && moved) {
     console.log(C.dim(`  [chain] answered by ${winnerRoute}`));
   } else if (moved || reliableRoute || pinnedFailed || pinNotice) {
+    const slowHordeSwap = Boolean(opts.manualModel && moved
+      && String(winner.provider || '').toLowerCase() === 'horde'
+      && String(model.provider || '').toLowerCase() !== 'horde');
+    const swapNote = slowHordeSwap ? ' (slow Horde fallback, not the pinned route)' : '';
     if (pinNotice) {
       const unreachable = /Pinned model (\S+) could not be reached \((.*?)\); using fallback .*?\./.exec(pinNotice);
       if (unreachable) {
-        console.log(C.amber(`  [route] pinned route ${unreachable[1]} failed (${unreachable[2]}); answered by ${winnerRoute}.`));
+        console.log(C.amber(`  [route] pinned route ${unreachable[1]} failed (${unreachable[2]}); answered by ${winnerRoute}${swapNote}.`));
       } else {
         const line = /answered|Using fallback/i.test(pinNotice) && pinNotice.includes(winnerRoute)
           ? pinNotice
           : `${pinNotice} Answered by ${winnerRoute}.`;
-        console.log(C.amber(`  [route] ${line}`));
+        console.log(C.amber(`  [route] ${line}${swapNote}`));
       }
-    } else     if (reliableRoute || moved) {
+    } else if (opts.manualModel && moved) {
+      console.log(C.amber(`  [route] pinned route ${model.provider}/${model.id} failed; answered by ${winnerRoute}${swapNote}.`));
+    } else if (reliableRoute || moved) {
       console.log(C.dim(`  [route] answered by ${winnerRoute}`));
     }
   }
@@ -2004,6 +2010,18 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       appendUserNote(realTxNudge(deriveRealTxState({ prompt: originalRequest, metrics })));
     }
     console.log(C.dim(`  [progress] Real transaction test required after the simulation. Next: ${realTxNextLine(deriveRealTxState({ prompt: originalRequest, metrics }))}`));
+  }
+  // Task check choice: a simple "write t.js and run it" task verifies by
+  // running that script, never by inventing npm test from the surrounding
+  // repo or a stale config. A real project task keeps its project check.
+  if (root && !agent.isSubagent && agent.verify && agent.verify.enabled !== false) {
+    const chosenCheck = chooseTaskCheckCommand({
+      prompt: originalRequest, root, configured: agent.verify.command, files: creationNamedFiles(originalRequest),
+    });
+    if (chosenCheck !== (agent.verify.command ?? null)) {
+      agent.verify.command = chosenCheck;
+      if (agent.verbose && chosenCheck) console.log(C.dim(`  [verify] Task check: ${chosenCheck}`));
+    }
   }
   // Auto-detect + vault-save before any model call, in the turn
   // itself (live battery 2026-12-18 case 9): CLI entry paths scan
@@ -6740,10 +6758,10 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
       try {
         let cmdForDone = String(agent.verify?.command || '').trim();
         const filesForDone = anchor.deliverables.length ? anchor.deliverables : creationNamedFiles(originalRequest);
-        if (!isInLoopTestCommand(cmdForDone)) {
-          cmdForDone = String(await detectVerifyCommand(root, [...new Set([...filesForDone, ...creationNamedFiles(originalRequest)])]).catch(() => '') || '').trim();
-        }
-        if (!isInLoopTestCommand(cmdForDone)) cmdForDone = '';
+        const detectedDone = String(await detectVerifyCommand(root, [...new Set([...filesForDone, ...creationNamedFiles(originalRequest)])]).catch(() => '') || '').trim();
+        cmdForDone = chooseTaskCheckCommand({
+          prompt: originalRequest, root, configured: cmdForDone, detected: detectedDone, files: filesForDone,
+        }) || '';
         const doneLine = buildDoneMeansLine({ request: originalRequest, files: filesForDone, command: cmdForDone });
         if (doneLine) {
           metrics.buildDoneMeans = doneLine;
@@ -12147,7 +12165,8 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         try {
           let inLoopCmd = String(agent.verify?.command || '').trim();
           if (!isInLoopTestCommand(inLoopCmd)) {
-            inLoopCmd = String(await detectVerifyCommand(root, [...changed]).catch(() => '') || '').trim();
+            const loopDetected = String(await detectVerifyCommand(root, [...changed]).catch(() => '') || '').trim();
+            inLoopCmd = chooseTaskCheckCommand({ prompt: originalRequest, root, configured: inLoopCmd, detected: loopDetected }) || '';
           }
           if (!isInLoopTestCommand(inLoopCmd)) {
             if (!inLoopNoTestCommandNoted) {
@@ -17052,6 +17071,7 @@ async function main(workspaceOverride = null) {
             retryFor(m)(info);
           }, pinned: extra?.pinned === true || (chainOpts.manualModel === true && isGuestModel(m)), veniceTwo: extra?.veniceTwo === true, onSubmitted: () => { try { extra?.onSubmitted?.(); } catch { /* display only */ } }, onProgress: (kind, chunk) => { try { extra?.onProgress?.(kind, chunk); } catch { /* display only */ } if (kind === 'token' && chunk && !signal.aborted) outputStarted(); },
             noSignupCapReserved: extra?.noSignupCapReserved === true,
+            noSignupSingleFlightHeld: extra?.noSignupSingleFlightHeld === true,
             // Audit 476: manual/strict Horde pin dispatch is exact
             // inside complete() — restriction=[pin], no worker
             // switch, failure surfaces. Only the pin candidate
