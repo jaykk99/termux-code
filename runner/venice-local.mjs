@@ -629,7 +629,8 @@ async function chatOnce(ident, { messages, prompt, model }) {
   // Wait for the composer
   const hasBox = await page.waitForSelector('textarea[placeholder]', { timeout: 10000 }).catch(() => null);
   if (!hasBox) return { status: 502, text: 'composer not found' };
-  // Use native setter so React sees the value
+  // Try native setter first, then page.type if button stays disabled
+  let enabled = false;
   await page.evaluate((t) => {
     const ta = document.querySelector('textarea[placeholder]');
     if (!ta) return;
@@ -638,14 +639,37 @@ async function chatOnce(ident, { messages, prompt, model }) {
     ta.dispatchEvent(new Event('input', { bubbles: true }));
     ta.dispatchEvent(new Event('change', { bubbles: true }));
   }, text);
-  await sleep(300);
-  // Click the submit button by aria-label
+  await sleep(400);
+  enabled = await page.evaluate(() => {
+    const btn = document.querySelector('button[aria-label="Submit chat"]');
+    return btn && !btn.disabled;
+  });
+  if (!enabled) {
+    dbg(`#${ident.id} native setter failed, trying page.type`);
+    await page.click('textarea[placeholder]').catch(() => {});
+    await page.evaluate(() => {
+      const ta = document.querySelector('textarea[placeholder]');
+      if (ta) { ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); }
+    }).catch(() => {});
+    await page.type('textarea[placeholder]', text, { delay: 8 }).catch(() => {});
+    await sleep(400);
+    enabled = await page.evaluate(() => {
+      const btn = document.querySelector('button[aria-label="Submit chat"]');
+      return btn && !btn.disabled;
+    });
+  }
+  if (!enabled) return { status: 502, text: 'submit button disabled' };
+  // Click submit
   const clicked = await page.evaluate(() => {
     const btn = document.querySelector('button[aria-label="Submit chat"]');
     if (btn && !btn.disabled) { btn.click(); return true; }
     return false;
   });
-  if (!clicked) return { status: 502, text: 'submit button not found or disabled' };
+  if (!clicked) {
+    // Try Enter key as fallback
+    await page.keyboard.press('Enter').catch(() => {});
+  }
+  dbg(`#${ident.id} submitted`);
   // Wait for a real reply (not chrome)
   const deadline = Date.now() + 25000;
   let reply = '';
