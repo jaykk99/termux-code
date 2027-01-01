@@ -260,3 +260,26 @@ export async function waitForUiReply({
   log(`#${id} last DOM text after submit: ${JSON.stringify(String(lastBody).slice(0, 1200))}`);
   return { status: 504, text: 'no reply', lastDom: String(lastBody).slice(0, 1200) };
 }
+
+// When launched by the CLI's local-runner auto-start (bin/termux-code.mjs runs
+// this runner with spawnSync, which waits for the process to exit), re-launch
+// detached and let the parent return immediately so the CLI does not hang on
+// the long-lived HTTP server. The detached child keeps serving; it skips this
+// block via VENICE_LOCAL_DAEMON=1.
+if (
+  !process.env.VENICE_LOCAL_DAEMON &&
+  process.env.PUPPETEER_SKIP_DOWNLOAD === '1' &&
+  process.env.HOST === '127.0.0.1' &&
+  process.env.PORT === '8787' &&
+  process.argv[1] &&
+  /venice-local\.mjs$/.test(process.argv[1])
+) {
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, [process.argv[1], ...process.argv.slice(2)], {
+    detached: true,
+    stdio: 'ignore',
+    env: { ...process.env, VENICE_LOCAL_DAEMON: '1' },
+  });
+  child.unref();
+  process.exit(0);
+}
