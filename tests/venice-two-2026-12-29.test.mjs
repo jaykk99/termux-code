@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert';
-import { veniceTwoPlan, raceVeniceTwo, isVeniceTwoPin, VENICE_TWO_WARNING } from '../lib/venice-two.mjs';
+import { veniceTwoPlan, raceVeniceTwo, isVeniceTwoPin, shouldUseVeniceTwoMode, VENICE_TWO_WARNING } from '../lib/venice-two.mjs';
 import { completeWithFailover } from '../lib/failover.mjs';
 import { resolveModel } from '../lib/models.mjs';
 import { defaultModelRows, allModelRows } from '../lib/only-two-models.mjs';
@@ -39,4 +39,12 @@ test('failover veniceTwo never calls other rung',async()=>{
  const out=await completeWithFailover([other,ds,glm],[{role:'user',content:'hi'}],async(m)=>{seen.push(m.id); return {text:'PONG',servedModel:m.id};},null,
   {veniceTwo:true,veniceTwoOrder:[glm,ds],veniceTwoHedgeMs:10000,guestAttempted:{attempted:false}});
  assert.equal(out.model.id,glm.id); assert.deepEqual(seen,[glm.id]);
+});
+
+test('explicit auto or manual model choice overrides legacy Venice-two env force',()=>{
+ assert.equal(shouldUseVeniceTwoMode({autoMode:true,forceEnv:true,manuallyChosen:true}),false);
+ assert.equal(shouldUseVeniceTwoMode({forceEnv:true,manuallyChosen:true}),false);
+ assert.equal(shouldUseVeniceTwoMode({forceEnv:true,manuallyChosen:false}),true);
+ assert.equal(shouldUseVeniceTwoMode({model:{id:'venice-two',provider:'venice-two'}}),true);
+ assert.equal(shouldUseVeniceTwoMode({internal:true,forceEnv:true}),false);
 });
