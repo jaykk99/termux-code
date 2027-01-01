@@ -579,7 +579,7 @@ async function chatOnce(ident, { messages, prompt, model }) {
     method: 'POST',
     body: payload,
   }).catch((e) => { log(`#${ident.id} pageFetch error: ${e.message}`); return null; });
-  if (api && api.status !== 200) log(`#${ident.id} pageFetch status=${api.status}`);
+  if (api) log(`#${ident.id} pageFetch status=${api.status} text=${(api.text||'').slice(0,100)}`);
   if (api && api.status === 200 && api.text) {
     try {
       const j = JSON.parse(api.text);
@@ -595,42 +595,40 @@ async function chatOnce(ident, { messages, prompt, model }) {
     await page.goto('https://venice.ai/chat/classic', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
     await sleep(2000);
   }
-  let hasBox = false;
-  for (let i = 0; i < 6 && !hasBox; i++) {
-    await page.waitForSelector('textarea, [contenteditable]', { timeout: 3000 }).catch(() => null);
-    hasBox = await page.evaluate(() => !!document.querySelector('textarea, [contenteditable]'));
-    if (!hasBox) await sleep(800);
-  }
+  // Wait for the composer
+  const hasBox = await page.waitForSelector('textarea[placeholder]', { timeout: 10000 }).catch(() => null);
   if (!hasBox) return { status: 502, text: 'composer not found' };
-  await page.click('textarea, [contenteditable]').catch(() => {});
-  await page.evaluate(() => {
-    const el = document.querySelector('textarea, [contenteditable]');
-    if (el) { if ('value' in el) el.value = ''; else el.textContent = ''; }
-  }).catch(() => {});
-  await page.type('textarea, [contenteditable]', text, { delay: 10 }).catch(() => {});
+  // Use native setter so React sees the value
+  await page.evaluate((t) => {
+    const ta = document.querySelector('textarea[placeholder]');
+    if (!ta) return;
+    const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+    proto.set.call(ta, t);
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    ta.dispatchEvent(new Event('change', { bubbles: true }));
+  }, text);
   await sleep(300);
+  // Click the submit button by aria-label
   const clicked = await page.evaluate(() => {
-    const btns = [...document.querySelectorAll('button')];
-    const send = btns.find(b => /submit|send/i.test(b.textContent || b.getAttribute('aria-label') || b.title || ''));
-    if (send) { send.click(); return true; }
+    const btn = document.querySelector('button[aria-label="Submit chat"]');
+    if (btn && !btn.disabled) { btn.click(); return true; }
     return false;
   });
-  if (!clicked) return { status: 502, text: 'submit button not found' };
-  const deadline = Date.now() + 20000;
+  if (!clicked) return { status: 502, text: 'submit button not found or disabled' };
+  // Wait for a real reply (not chrome)
+  const deadline = Date.now() + 25000;
   let reply = '';
+  const chrome = new Set(['Get Pro Access','Ask anything privately...','Auto','Try Agentic Chat','New chat','New','Discover','Minds','More','Folders','Chats','Classic Chat','Search','Studio','Venice Guest','Credit Sale','Up to 50% off','Invite & Earn $10']);
   while (Date.now() < deadline) {
-    await sleep(600);
+    await sleep(800);
     const body = await page.evaluate(() => document.body.innerText).catch(() => '');
     if (/daily limit|out of credits/i.test(body)) return { status: 429, text: 'guest cap' };
-    const lines = body.split('\n');
+    const lines = body.split('\n').map(l => l.trim()).filter(Boolean);
     const last = text.split('\n').pop().trim();
-    let start = -1;
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (lines[i].trim() === last) { start = i; break; }
-    }
-    const after = start === -1 ? [] : lines.slice(start + 1);
-    const kept = after.map(l => l.trim()).filter(t => t && t !== last && !/^\d+(?:\.\d+)?s$/.test(t) && !/^(Thinking|Working|Generating)/.test(t));
-    if (kept.length) { reply = kept.join('\n').trim(); if (reply) break; }
+    const idx = lines.lastIndexOf(last);
+    const after = idx === -1 ? lines.slice(-5) : lines.slice(idx + 1);
+    const kept = after.filter(t => !chrome.has(t) && t !== last && !/^\d+(?:\.\d+)?s$/.test(t) && !/^(Thinking|Working|Generating|Thought)/.test(t));
+    if (kept.length) { reply = kept.join('\n').trim(); if (reply && reply.length > 1) break; }
   }
   if (!reply) return { status: 504, text: 'no reply' };
   return { status: 200, text: reply };
