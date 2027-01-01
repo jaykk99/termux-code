@@ -226,7 +226,7 @@ import { LOCAL_RECON_URL, RECON_CONFIG_PRESETS, ensureReconBackendInBackground, 
 import { getTorManager } from '../lib/tor.mjs';
 import { sessionChildrenStatusLines, stopAllSessionChildren } from '../lib/session-children.mjs';
 import { runDevice, parseDeviceCommand } from '../lib/device.mjs';
-import { changedFilesText, chatHistoryText, checkResultText, createNarration, defaultTaskPlan, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planSentenceText, planStepText, safeUrlLabel, sanitizeNarrationText, workGoalText, workWaitText } from '../lib/narration.mjs';
+import { changedFilesText, chatHistoryText, checkResultText, createNarration, defaultTaskPlan, describeToolCall, formatElapsed, narrationEnabled, planProgressText, planSentenceText, planStepText, safeUrlLabel, sanitizeNarrationText, stepProgressLabel, workGoalText, workWaitText } from '../lib/narration.mjs';
 import { formatFinalReply, hasDoneClaim, isPromiseOnlyReply, plainUpdateText, stripPromiseLines, replySaysStillMissing } from '../lib/reply-guard.mjs';
 import { seedWorkspaceFixture } from '../lib/workspace-fixtures.mjs';
 import { compactWorkStatusLines, createWorkStatus, plainFailureText } from '../lib/work-status.mjs';
@@ -1512,6 +1512,11 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
   });
   const moved = winner.id !== model.id || winner.provider !== model.provider;
   const winnerRoute = sanitizeNarrationText(`${winner.provider}/${winner.id}`, { max: 90 });
+  const pinnedKey = `${model.provider}/${model.id}`;
+  const failedRoutes = failures.filter((a) => a && !a.ok && !a.skipped && `${a.provider}/${a.modelId}` !== pinnedKey)
+    .slice(0, 3)
+    .map((a) => `${a.provider}/${a.modelId} (${oneLine(renderError(a.error) || 'failed', 90)})`);
+  const failedRoutesText = failedRoutes.length ? ` Failed routes: ${failedRoutes.join('; ')}.` : '';
   const autoRouteLine = opts.autoUncensored === true;
   const pinnedFailed = Boolean(opts.manualModel && moved);
   const reliableRoute = new Set(['abliteratedai', 'grexlabs', 'ovh']).has(String(winner.provider || '').toLowerCase());
@@ -1529,19 +1534,21 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     const slowHordeSwap = Boolean(opts.manualModel && moved
       && String(winner.provider || '').toLowerCase() === 'horde'
       && String(model.provider || '').toLowerCase() !== 'horde');
-    const swapNote = slowHordeSwap ? ' (slow Horde fallback, not the pinned route)' : '';
+    const swapNote = slowHordeSwap
+      ? ' (slow Horde fallback, not the pinned route)'
+      : (opts.manualModel && moved ? ' (uncensored fallback, not the pinned model)' : '');
     if (pinNotice) {
       const unreachable = /Pinned model (\S+) could not be reached \((.*?)\); using fallback .*?\./.exec(pinNotice);
       if (unreachable) {
-        console.log(C.amber(`  [route] pinned route ${unreachable[1]} failed (${unreachable[2]}); answered by ${winnerRoute}${swapNote}.`));
+        console.log(C.amber(`  [route] pinned route ${unreachable[1]} failed (${unreachable[2]}); answered by ${winnerRoute}${swapNote}.${failedRoutesText}`));
       } else {
         const line = /answered|Using fallback/i.test(pinNotice) && pinNotice.includes(winnerRoute)
           ? pinNotice
           : `${pinNotice} Answered by ${winnerRoute}.`;
-        console.log(C.amber(`  [route] ${line}${swapNote}`));
+        console.log(C.amber(`  [route] ${line}${swapNote}${failedRoutesText}`));
       }
     } else if (opts.manualModel && moved) {
-      console.log(C.amber(`  [route] pinned route ${model.provider}/${model.id} failed; answered by ${winnerRoute}${swapNote}.`));
+      console.log(C.amber(`  [route] pinned route ${model.provider}/${model.id} failed; answered by ${winnerRoute}${swapNote}.${failedRoutesText}`));
     } else if (reliableRoute || moved) {
       console.log(C.dim(`  [route] answered by ${winnerRoute}`));
     }
@@ -1558,6 +1565,31 @@ export async function runFailoverTurn(model, models, messages, tracker, complete
     }
   }
   return { ...reply, responseRoute: { id: winner.id, provider: winner.provider, source: winner.source ?? null }, ...(reliableRoute ? { servedRouteLine: `answered by ${winnerRoute}` } : {}) };
+}
+
+/**
+ * Keep an explicit user pin through the strict-uncensored seat gate. The
+ * gate used to clear manualModel, which let a pinned AbliteratedAI model
+ * be raced and silently answered by another route. A manual pin stays
+ * strict; its fallback may only be an uncensored route and always prints a
+ * plain notice. A non-manual default uncensored seat keeps the gate's
+ * existing uncensored-only behaviour.
+ */
+export function strictUncensoredSeatChainOpts(chainOpts, strictUncensoredSeat) {
+  if (!chainOpts || !strictUncensoredSeat) return chainOpts;
+  const manualPin = chainOpts.manualModel === true;
+  chainOpts.uncensoredOnly = true;
+  chainOpts.fastRoutePreference = false;
+  chainOpts.seatFirst = undefined;
+  chainOpts.seatFirst = null;
+  if (manualPin) {
+    chainOpts.manualModel = true;
+    chainOpts.pinStrict = true;
+  } else {
+    chainOpts.manualModel = false;
+    chainOpts.pinSilentFallback = false;
+  }
+  return chainOpts;
 }
 
 /**
@@ -2838,6 +2870,7 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     narration.note(`Task: ${anchor.goal}`);
   }
   let lastPlanNote = '';
+  let lastShownPlanLabel = '';
   let displayPlanItems = [];
   let planSentenceShown = false;
   const currentPlanItems = () => todoItems.length ? todoItems : planSteps.length ? planSteps : displayPlanItems;
@@ -6746,7 +6779,15 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
     if (agent.stream?.phase) agent.stream.phase('working', { step: spent + 1, budget: stepBudget });
     if (cleanScreen && !chatIntent.chat) {
       const { step: cleanStep, file: cleanFile } = currentWorkStepFile();
-      const label = sanitizeNarrationText(cleanStep, { max: 100 }) || `step ${spent + 1}`;
+      const planLabel = planStepText(currentPlanItems(), { activity: workStatus.snapshot?.().activity || '' });
+      const progress = stepProgressLabel({
+        planLabel,
+        lastPlanLabel: lastShownPlanLabel,
+        firstLabel: cleanStep,
+        activity: workStatus.snapshot?.().activity || '',
+      });
+      lastShownPlanLabel = progress.planLabel;
+      const label = sanitizeNarrationText(progress.label, { max: 100 }) || `step ${spent + 1}`;
       const fileLabel = sanitizeNarrationText(cleanFile, { max: 80 });
       console.log(C.dim(`  Step ${spent + 1}/${stepBudget}: ${label}${fileLabel ? ` · file ${fileLabel}` : ''}`));
     }
@@ -10512,9 +10553,12 @@ async function runTurn(model, messages, rl, root, completeFn, gateway = {}, agen
         workStatus.setPlan(planned);
         showPlanSentence(planned);
       } else {
+        const namedForPlan = creationNamedFiles(originalRequest);
         displayPlanItems = defaultTaskPlan({
           coding: progress.coding,
           research: Boolean(progress.research || progress.researchTurns),
+          simple: Boolean(progress.coding && !progress.research && !progress.researchTurns && namedForPlan.length <= 1),
+          run: /\b(?:run|execute)\b/i.test(originalRequest),
         });
         workStatus.setPlan(displayPlanItems);
         showPlanSentence(displayPlanItems);
@@ -16927,15 +16971,7 @@ async function main(workspaceOverride = null) {
       chainOpts.veniceTwoOrder = pool;
       chainOpts.maxAttempts = 2;
     }
-    if (strictUncensoredSeat) {
-      chainOpts.manualModel = false;
-      chainOpts.pinSilentFallback = false;
-      chainOpts.uncensoredOnly = true;
-      chainOpts.fastRoutePreference = false;
-      chainOpts.seatFirst = undefined;
-      chainOpts.seatFirst = null;
-      chainOpts.manualModel = false;
-    }
+    strictUncensoredSeatChainOpts(chainOpts, strictUncensoredSeat);
     // Direct-keyless fallback only: a configured gateway (including local stub
     // gateways in tests) must stay hermetic instead of reaching live routes.
     chainOpts.allowTextToolFallback = !internal && !cfg.gateway;
