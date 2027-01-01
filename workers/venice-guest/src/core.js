@@ -175,15 +175,16 @@ export function createVeniceGuestCore({
           } catch { return true; }
         };
         const clickables = Array.from(document.querySelectorAll(
-          "button, [role=button], [role=menuitem], [role=option], [role=listbox] *, [role=menu] *",
+          "button, [role=button], [role=menuitem], [role=option], [role=radio], [role=listbox] *, [role=menu] *",
         )).filter(visible);
         const textOf = (el) => (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ");
         // Picker button already showing the wanted model = selected.
-        const picker = clickables.find((el) => el.getAttribute?.("aria-haspopup")
-          && textOf(el).includes(label));
+        const picker = clickables.find((el) => (el.tagName === "BUTTON" || el.getAttribute?.("aria-haspopup"))
+          && textOf(el).includes(label) && textOf(el).length <= label.length + 24);
         if (picker) return { selected: true };
         // An open menu/list item with the exact label: click it.
         const item = clickables.find((el) => {
+          if (typeof el.click !== "function") return false;
           const t = textOf(el);
           return t === label || (t.includes(label) && t.length <= label.length + 24
             && !el.getAttribute?.("aria-haspopup"));
@@ -191,10 +192,22 @@ export function createVeniceGuestCore({
         if (item) { item.click(); return { clicked: true }; }
         // Menu closed: open the model picker (aria-haspopup button, or
         // a button naming a model family near the composer).
-        const opener = clickables.find((el) => el.getAttribute?.("aria-haspopup")
-          && /model|glm|deepseek|llama|qwen|gpt|claude|gemini|mistral/i.test(textOf(el)))
+        const opener = clickables.find((el) => /^Auto\b/.test(textOf(el)) && typeof el.click === "function")
+          || clickables.find((el) => el.getAttribute?.("aria-haspopup")
+            && /model|glm|deepseek|llama|qwen|gpt|claude|gemini|mistral/i.test(textOf(el)))
           || clickables.find((el) => el.getAttribute?.("aria-haspopup"));
         if (opener && attempt < 3) { opener.click(); return { opened: true }; }
+        if (attempt >= 1 && attempt < 4) {
+          const search = Array.from(document.querySelectorAll("input[type=text], input[type=search], input:not([type])"))
+            .find((el) => visible(el) && el !== document.querySelector("textarea"));
+          if (search && !search.value) {
+            search.focus();
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+            if (setter) setter.call(search, label); else search.value = label;
+            search.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: label }));
+            return { searched: true };
+          }
+        }
         return { selected: false, seen: clickables.slice(0, 12).map(textOf) };
       }, { label: model.label, attempt }).catch(() => null);
       if (state?.selected) return true;
@@ -203,8 +216,7 @@ export function createVeniceGuestCore({
         // flips, instead of a fixed 2x poll sleep + re-scan.
         const verified = await page.evaluate(async ({ label, timeoutMs }) => {
           const check = () => Array.from(document.querySelectorAll("button, [role=button]"))
-            .some((el) => el.getAttribute?.("aria-haspopup")
-              && (el.innerText || el.textContent || "").includes(label));
+            .some((el) => (el.innerText || el.textContent || "").includes(label));
           if (check()) return { selected: true };
           return await new Promise((resolve) => {
             const done = (v) => { try { obs.disconnect(); } catch { /* gone */ } resolve({ selected: v }); };

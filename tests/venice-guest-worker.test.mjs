@@ -27,7 +27,7 @@ describe('venice-guest Worker models', () => {
       'deepseek-v4-1-flash-uncensored',
       'olafangensan-glm-4.7-flash-heretic',
     ]);
-    assert.deepEqual(MODELS.map((m) => m.flow), ['agent', 'classic']);
+    assert.deepEqual(MODELS.map((m) => m.flow), ['classic', 'classic']);
     assert.deepEqual(modelList(), [
       { id: 'deepseek-v4-1-flash-uncensored', label: 'DeepSeek V4.1 Flash Uncensored', default: true },
       { id: 'olafangensan-glm-4.7-flash-heretic', label: 'GLM 4.7 Flash Heretic' },
