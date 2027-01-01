@@ -650,7 +650,10 @@ async function chatOnce(ident, { messages, prompt, model }) {
     }
     if (kept.length) {
       reply = kept.join('\n').trim();
-      if (reply && reply !== text) break;
+      // Accept any non-empty reply that is not the prompt itself.
+      // Do not require it to be different from every line — the model
+      // may echo part of the prompt.
+      if (reply && reply.length > 0 && reply !== text.trim()) break;
     }
   }
   dbg(`#${ident.id} reply=${reply.slice(0,60)}`);
