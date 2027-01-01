@@ -392,11 +392,8 @@ async function discoverAuth(ident) {
 }
 
 async function authFor(ident) {
-  if (ident.auth && ident.auth.exp > Date.now()) return ident.auth;
-  const found = await discoverAuth(ident);
-  if (!found) return null;
-  ident.auth = { ...found, exp: Date.now() + 20 * 60 * 1000 };
-  return ident.auth;
+  // UI path: no credential needed, the page session is the auth
+  return { token: '', source: 'ui' };
 }
 
 // ─── pool ────────────────────────────────────────────────────────────────────
@@ -460,7 +457,7 @@ class IdentityPool {
     try { await page.emulateTimezone(pick(TZ_POOL, seed)); } catch {}
 
     try {
-      await page.goto(CFG.base, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await page.goto('https://venice.ai/chat/classic', { waitUntil: 'domcontentloaded', timeout: 30000 });
       for (let i = 0; i < 3 && isChallenge(await page.content().catch(() => '')); i++) await sleep(2000);
       await sleep(600 + (seed % 1400));
       const u = page.url();
@@ -562,47 +559,83 @@ const pool = new IdentityPool();
 
 // ─── venice calls ────────────────────────────────────────────────────────────
 async function chatOnce(ident, { messages, prompt, model }) {
-  const auth = await authFor(ident);
-  if (!auth) return { status: 401, text: 'no guest credential resolved' };
+  const text = prompt || (messages || []).filter(m => m.role === 'user').map(m => m.content).join('\n').slice(0, 4000);
+  if (!text) return { status: 400, text: 'empty prompt' };
 
-  const payload = { model, messages, stream: false, temperature: 0.9 };
-  if (prompt) payload.prompt = prompt;
+  const page = ident.page;
+  // Ensure we're on the classic chat page
+  if (!page.url().includes('/chat')) {
+    await page.goto('https://venice.ai/chat/classic', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+    await sleep(2000);
+  }
+  // Wait for composer with retries
+  let hasBox = false;
+  for (let i = 0; i < 8 && !hasBox; i++) {
+    await page.waitForSelector('textarea, [contenteditable], input[type=text]', { timeout: 3000 }).catch(() => null);
+    hasBox = await page.evaluate(() => !!document.querySelector('textarea, [contenteditable], input[type=text]'));
+    if (!hasBox) await sleep(1000);
+  }
+  dbg(`#${ident.id} hasBox=${hasBox}`);
+  if (!hasBox) return { status: 502, text: 'composer not found' };
 
-  const timeoutMs = CFG.fetchTimeoutMs;
-  const work = ident.page.evaluate(async (p, body, tok, to) => {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), to);
-    try {
-      const r = await fetch(p, {
-        method: 'POST',
-        credentials: 'include',
-        signal: ctl.signal,
-        headers: {
-          'content-type': 'application/json',
-          accept: 'application/json',
-          ...(tok ? { authorization: `Bearer ${tok}` } : {}),
-        },
-        body: JSON.stringify(body),
-      });
-      return { status: r.status, text: (await r.text()).slice(0, 400000) };
-    } catch (e) {
-      return { status: 0, text: `page-chat: ${e && e.message ? e.message : e}` };
-    } finally { clearTimeout(timer); }
-  }, `${CFG.apiPath}/chat/completions`, payload, auth.token, timeoutMs);
-  const out = await withTimeout(work, timeoutMs + 5000, 'chatOnce timeout').catch((e) => ({ status: 0, text: String(e.message || e) }));
+  // Type the prompt
+  await page.click('textarea, [contenteditable], input[type=text]').catch(() => {});
+  await page.evaluate(() => {
+    const el = document.querySelector('textarea, [contenteditable], input[type=text]');
+    if (el) { if ('value' in el) el.value = ''; else el.textContent = ''; }
+  }).catch(() => {});
+  await page.type('textarea, [contenteditable], input[type=text]', text, { delay: 15 }).catch(() => {});
+  await sleep(400);
 
-  if (out.status === 401 || out.status === 403) ident.auth = null;
-  if (out.status === 0) return { status: 502, text: out.text };
-  return out;
+  // Click submit
+  const clicked = await page.evaluate(() => {
+    const btns = [...document.querySelectorAll('button')];
+    const send = btns.find(b => /submit|send/i.test(b.textContent || b.getAttribute('aria-label') || b.title || ''));
+    if (send) { send.click(); return true; }
+    return false;
+  });
+  dbg(`#${ident.id} clicked=${clicked}`);
+  if (!clicked) return { status: 502, text: 'submit button not found' };
+
+  // Wait for reply (look for text after the prompt that isn't the prompt itself)
+  const deadline = Date.now() + 25000;
+  let reply = '';
+  while (Date.now() < deadline) {
+    await sleep(800);
+    const body = await page.evaluate(() => document.body.innerText).catch(() => '');
+    if (/couldn't be sent|check your signal|network error/i.test(body)) {
+      return { status: 502, text: 'send failed (network)' };
+    }
+    if (/daily limit|out of credits|insufficient credits/i.test(body)) {
+      return { status: 429, text: 'guest cap' };
+    }
+    // Extract reply: text after the prompt, skip UI chrome
+    const idx = body.lastIndexOf(text);
+    if (idx >= 0) {
+      const after = body.slice(idx + text.length);
+      const lines = after.split('\n').map(l => l.trim()).filter(Boolean);
+      const skip = /^(Get Pro|Auto|Venice|DeepSeek|GLM|New chat|Try Agentic|Invite|Search|Agentic|Studio|Discover|Minds|More|Classic|Folders|Chats|Guest|Access)/i;
+      const good = lines.filter(l => !skip.test(l) && l.length > 0 && l !== text);
+      if (good.length) {
+        reply = good[0];
+        break;
+      }
+    }
+  }
+  dbg(`#${ident.id} reply=${reply.slice(0,60)}`);
+  if (!reply) return { status: 504, text: 'no reply' };
+  return { status: 200, text: reply };
 }
 
 async function complete(ident, req) {
   const out = await chatOnce(ident, req);
   if (out.status !== 200) return out;
+  // UI path returns plain text; API path returns JSON
+  if (out.text && !out.text.trim().startsWith('{')) return { status: 200, text: out.text };
   let data;
   try { data = JSON.parse(out.text); }
-  catch { return { status: 502, text: 'unparseable json' }; }
-  const text = data?.choices?.[0]?.message?.content ?? data?.text ?? data?.completion ?? '';
+  catch { return { status: 200, text: out.text }; }
+  const text = data?.choices?.[0]?.message?.content ?? data?.text ?? data?.completion ?? out.text;
   return { status: 200, text };
 }
 
@@ -910,7 +943,7 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) {
       try { json(res, 504, { error: { message: 'request timeout', type: 'timeout' } }); } catch {}
     }
-  }, 35000);
+  }, 90000);
 
   try {
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/health')) {
