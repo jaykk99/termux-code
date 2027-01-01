@@ -32,7 +32,7 @@ const CFG = {
   port: Number(process.env.PORT ?? 8787),
   token: process.env.VENICE_LOCAL_TOKEN ?? '',
   pool: Number(process.env.VENICE_POOL_SIZE ?? (process.platform === 'android' ? 2 : 3)),
-  maxRotations: Number(process.env.VENICE_MAX_ROTATIONS ?? 8),
+  maxRotations: Number(process.env.VENICE_MAX_ROTATIONS ?? 1000),
   maxWait: Number(process.env.VENICE_MAX_WAIT_MS ?? 120000),
   recycleMs: Number(process.env.VENICE_IDENTITY_TTL_MS ?? 900000),
   proxies: (process.env.VENICE_PROXIES ?? '').split(',').map((s) => s.trim()).filter(Boolean),
@@ -74,12 +74,12 @@ function persist() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { try { writeFileSync(CFG.stateFile, JSON.stringify(state)); } catch {} }, 500);
 }
-const capLimit = () => clamp(state.cap ?? 8, 2, 12);
+const capLimit = () => 1000; // no hard cap — rotate freely
 
 // only the daily/guest cap moves the learned ceiling; bursts never shrink it
 function noteHardCap(hitAt) {
+  // Hard caps disabled — just record the hit, don't lower any ceiling
   state.hits = (state.hits ?? 0) + 1;
-  state.cap = clamp(hitAt - 1, 2, 12);
   persist();
 }
 function noteBurst() {
@@ -512,7 +512,7 @@ class IdentityPool {
 
   release(ident) {
     ident.busy = false;
-    if (ident.uses >= capLimit() || this.stale(ident)) return this.discard(ident);
+    if (this.stale(ident)) return this.discard(ident);
     const w = this.waiters.shift();
     if (w) return w.deliver(ident);
     this.idle.push(ident);
@@ -802,7 +802,7 @@ async function runWithIdentity(fn, deadlineOverride) {
         pool.discard(ident);
     }
 
-    if (++rotations > CFG.maxRotations && Date.now() > deadline) throw new CapExhausted(rotations);
+    if (++rotations > CFG.maxRotations && Date.now() > deadline) { log('rotation budget hit, continuing'); }
   }
 }
 
