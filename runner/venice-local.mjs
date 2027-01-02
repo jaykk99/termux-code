@@ -135,9 +135,10 @@ class CapExhausted extends Error {
 }
 
 // ─── browser session ─────────────────────────────────────────────────────────
-// Use the browser's ordinary platform identity; do not spoof fingerprints or rotate proxies.\n\n// ─── page transport ──────────────────────────────────────────────────────────
-// Everything upstream runs inside the page: same origin, cookies, cf_clearance,
-// proxy, TLS fingerprint. Nothing leaves from undici.
+// Use the browser's ordinary platform identity; do not spoof fingerprints or rotate proxies.
+
+// ─── page transport ──────────────────────────────────────────────────────────
+// Upstream requests use the normal same-origin browser session and its cookies.
 
 const DRAIN_SRC = () => {
   const s = window.__vn;
@@ -981,7 +982,9 @@ function readBody(req) {
 const toPrompt = (messages = []) =>
   messages
     .map((m) => (m.role === 'system' ? `System: ${m.content}` : m.role === 'assistant' ? `Assistant: ${m.content}` : m.content))
-    .join('\n\n');
+    .join('
+
+');
 
 function sseText(chunk) {
   if (!chunk) return '';
@@ -1096,12 +1099,18 @@ export async function handleNative(req, res, deps = {}) {
 
   startSse(res);
   const how = await streamBody(res, run.ident, run.out.first, (t) => {
-    if (t) res.write(`data: ${JSON.stringify({ text: t })}\n\n`);
+    if (t) res.write(`data: ${JSON.stringify({ text: t })}
+
+`);
   }, responseDeadline);
   if (how === 'done') { poolRef.release(run.ident); }
   else if (how === 'aborted') { poolRef.discard(run.ident); return; }
-  else { poolRef.discard(run.ident); res.write(`data: ${JSON.stringify({ error: how })}\n\n`); }
-  res.write('data: [DONE]\n\n');
+  else { poolRef.discard(run.ident); res.write(`data: ${JSON.stringify({ error: how })}
+
+`); }
+  res.write('data: [DONE]
+
+');
   res.end();
 }
 
@@ -1156,14 +1165,20 @@ export async function handleOpenAI(req, res, deps = {}) {
   startSse(res);
   const id = `chatcmpl-${crypto.randomBytes(8).toString('hex')}`;
   const frame = (delta, extra = {}) =>
-    res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, delta, ...extra }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, delta, ...extra }] })}
+
+`);
 
   frame({ role: 'assistant', content: '' });
   const how = await streamBody(res, run.ident, run.out.first, (t) => { if (t) frame({ content: t }); }, responseDeadline);
   if (how === 'done') poolRef.release(run.ident);
   else if (how === 'aborted') { poolRef.discard(run.ident); return; }
-  else { poolRef.discard(run.ident); res.write(`data: ${JSON.stringify({ error: { message: how } })}\n\n`); }
-  res.write('data: [DONE]\n\n');
+  else { poolRef.discard(run.ident); res.write(`data: ${JSON.stringify({ error: { message: how } })}
+
+`); }
+  res.write('data: [DONE]
+
+');
   res.end();
 }
 
@@ -1270,8 +1285,12 @@ const server = http.createServer(async (req, res) => {
       if (!res.headersSent) {
         json(res, 504, { error: { message: 'request timeout', type: 'timeout', attempts: 0, lastReason: 'request deadline passed' } });
       } else if (String(res.getHeader?.('content-type') || '').includes('text/event-stream')) {
-        res.write(`data: ${JSON.stringify({ error: { message: 'request timeout', type: 'timeout' } })}\n\n`);
-        res.write('data: [DONE]\n\n');
+        res.write(`data: ${JSON.stringify({ error: { message: 'request timeout', type: 'timeout' } })}
+
+`);
+        res.write('data: [DONE]
+
+');
         res.end();
       } else {
         res.end();
