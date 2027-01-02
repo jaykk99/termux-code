@@ -261,18 +261,57 @@ export async function waitForUiReply({
   return { status: 504, text: 'no reply', lastDom: String(lastBody).slice(0, 1200) };
 }
 
+// ── runner launch environment (only when this module is loaded by the runner) ──
+const IS_RUNNER_ENTRY = !!process.argv[1] && /venice-local\.mjs$/.test(process.argv[1]);
+
+// The CLI auto-start resolves Chromium with spawnSync('command', ['-v','chromium']),
+// which always fails because `command` is a shell builtin, so it passes an empty
+// PUPPETEER_EXECUTABLE_PATH. With PUPPETEER_SKIP_DOWNLOAD=1 Puppeteer then has no
+// browser at all ("Could not find Chromium") and every chat call fails. Find a
+// real browser binary here when the environment did not provide one.
+async function resolveChromiumPath() {
+  if (process.env.PUPPETEER_EXECUTABLE_PATH) return process.env.PUPPETEER_EXECUTABLE_PATH;
+  const { existsSync } = await import('node:fs');
+  const prefix = process.env.PREFIX || '/data/data/com.termux/files/usr';
+  const candidates = [
+    `${prefix}/bin/chromium`,
+    `${prefix}/bin/chromium-browser`,
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/snap/bin/chromium',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  ];
+  return candidates.find((p) => { try { return existsSync(p); } catch { return false; } }) || '';
+}
+
+if (IS_RUNNER_ENTRY) {
+  if (!process.env.HOST) {
+    // Default '::' fails to bind on systems without IPv6 (some Termux builds).
+    const net = await import('node:net');
+    const v6ok = await new Promise((resolve) => {
+      const s = net.createServer();
+      s.once('error', () => resolve(false));
+      s.listen(0, '::', () => s.close(() => resolve(true)));
+    });
+    if (!v6ok) process.env.HOST = '127.0.0.1';
+  }
+  const chromium = await resolveChromiumPath();
+  if (chromium) process.env.PUPPETEER_EXECUTABLE_PATH = chromium;
+}
+
 // When launched by the CLI's local-runner auto-start (bin/termux-code.mjs runs
 // this runner with spawnSync, which waits for the process to exit), re-launch
 // detached and let the parent return immediately so the CLI does not hang on
 // the long-lived HTTP server. The detached child keeps serving; it skips this
 // block via VENICE_LOCAL_DAEMON=1.
 if (
+  IS_RUNNER_ENTRY &&
   !process.env.VENICE_LOCAL_DAEMON &&
   process.env.PUPPETEER_SKIP_DOWNLOAD === '1' &&
   process.env.HOST === '127.0.0.1' &&
-  process.env.PORT === '8787' &&
-  process.argv[1] &&
-  /venice-local\.mjs$/.test(process.argv[1])
+  process.env.PORT === '8787'
 ) {
   const { spawn } = await import('node:child_process');
   const child = spawn(process.execPath, [process.argv[1], ...process.argv.slice(2)], {
