@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const POST_SPLIT_LINE_COUNT = 22325;
+const POST_SPLIT_LINE_COUNT = 22198;
 
 test('round48: bin/termux-code.mjs stays at or below its post-split line count', () => {
   const text = readFileSync(new URL('../bin/termux-code.mjs', import.meta.url), 'utf8');
