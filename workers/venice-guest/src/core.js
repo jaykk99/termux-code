@@ -744,6 +744,9 @@ export function createVeniceGuestCore({
         }
         return result;
       } catch (err) {
+        // Preserve pre-submit status across the Worker boundary. A browser
+        // setup/launch failure has not spent a Venice guest reply.
+        if (!submitted && err && typeof err === "object") err.preSubmit = true;
         lastError = err;
         watcher?.stop(); watcher = null;
         const launchLimited = Number(err?.status || err?.code || 0) === 429
@@ -823,6 +826,8 @@ export function createVeniceGuestCore({
       error: rateLimited ? `Browser Rendering rate-limited; retry after cooldown (${message})` : message,
       ...(rateLimited ? { rateLimited: true, retryAfterMs, rateLimitedUntil: now() + retryAfterMs } : { retryable: true }),
       ...(err?.browserLimits ? { browserLimits: err.browserLimits } : {}),
+      // Preserve whether runCall failed before sendPrompt confirmed submission.
+      ...(err?.preSubmit === true ? { preSubmit: true, guestReplySpent: false } : { guestReplySpent: true }),
       ...(body?.pinned === true ? { pinned: true } : {}),
     };
     const headers = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
