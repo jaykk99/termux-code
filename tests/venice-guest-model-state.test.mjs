@@ -45,7 +45,7 @@ test('the catalogue stays visible after the shared guest cap; state reports no b
     }
     const state = readVeniceGuestState({ env });
     assert.equal(veniceGuestRemaining(null, state, now), 0);
-    assert.equal(directModels(env).filter((m) => m.provider === 'venice-guest').length, 2);
+    assert.equal(directModels(env).filter((m) => m.provider === 'venice-guest').length, 3);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

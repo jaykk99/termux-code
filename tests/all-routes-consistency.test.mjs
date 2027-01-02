@@ -13,14 +13,19 @@ import { autoContinueDecision, GENUINE_BLOCKERS } from '../lib/not-done.mjs';
 const M = (id, provider, auth, extra = {}) => ({ id, provider, auth, label: id, ...extra });
 
 describe('better models first everywhere', () => {
-  it('ranks the two supported venice-guest models DeepSeek and GLM 4.7', () => {
+  it('ranks the three supported venice-guest models GLM 4.7, Venice Unrestricted 1.2, and DeepSeek', () => {
     const guest = directModels({}).filter((m) => m.provider === 'venice-guest');
-    assert.equal(guest.length, 2);
+    assert.equal(guest.length, 3);
     assert.equal(modelTier(M('deepseek-v4-1-flash-uncensored', 'venice-guest', 'venice-guest', { free: true })), 3);
     assert.equal(modelTier(M('olafangensan-glm-4.7-flash-heretic', 'venice-guest', 'venice-guest', { free: true })), 3);
+    assert.equal(modelTier(M('venice-uncensored-1-2', 'venice-guest', 'venice-guest', { free: true })), 1);
     const plan = buildFailoverPlan(guest, null, { includeVeniceGuest: true }).filter((m) => m.provider === 'venice-guest');
     assert.deepEqual(buildFailoverPlan(guest, null), [], 'venice-guest is pin-only, never automatic');
-    assert.deepEqual(plan.map((m) => m.id), guest.map((m) => m.id));
+    assert.deepEqual(plan.map((m) => m.id), [
+      'olafangensan-glm-4.7-flash-heretic',
+      'deepseek-v4-1-flash-uncensored',
+      'venice-uncensored-1-2',
+    ]);
   });
 
   it('Kilo live list admits only the owner-brief free ids and drops old/paid/uncensored-named rows', () => {
@@ -57,8 +62,9 @@ describe('better models first everywhere', () => {
     assert.equal(ordered.at(-1).provider, 'venice-guest');
     const guestOrder = ordered.filter((m) => m.provider === 'venice-guest').map((m) => m.id);
     assert.deepEqual(guestOrder, [
-      'deepseek-v4-1-flash-uncensored',
       'olafangensan-glm-4.7-flash-heretic',
+      'deepseek-v4-1-flash-uncensored',
+      'venice-uncensored-1-2',
     ]);
     assert.equal(ordered[0].id, '0bserverx/Qwen3.8-27B-Heretic:free');
   });
@@ -84,8 +90,8 @@ describe('venice-guest per-model failover', () => {
       tried.push(m.id);
       throw new Error('request timed out');
     }, tracker, { pinFirst: guestModels[0], pinStrict: true }), FailoverError);
-    assert.deepEqual(tried, ['deepseek-v4-1-flash-uncensored'], 'pinned guest: exactly one cap spend, no sibling burn');
-    assert.ok(tracker.modelParked?.('venice-guest', 'deepseek-v4-1-flash-uncensored'), 'failed guest model parked');
+    assert.deepEqual(tried, ['olafangensan-glm-4.7-flash-heretic'], 'pinned guest: exactly one cap spend, no sibling burn');
+    assert.ok(tracker.modelParked?.('venice-guest', 'olafangensan-glm-4.7-flash-heretic'), 'failed guest model parked');
     assert.equal(tracker.isQuotaBlocked?.('venice-guest'), true, 'failed pinned guest parks the shared route');
   });
 
@@ -95,7 +101,7 @@ describe('venice-guest per-model failover', () => {
     const err = new Error('venice-guest daily cap reached');
     err.capped = true;
     await assert.rejects(completeWithFailover(guestModels, [], async (m) => { tried.push(m.id); throw err; }, tracker, { pinFirst: guestModels[0], pinStrict: true }), FailoverError);
-    assert.deepEqual(tried, ['deepseek-v4-1-flash-uncensored'], 'one capped attempt, no rotation');
+    assert.deepEqual(tried, ['olafangensan-glm-4.7-flash-heretic'], 'one capped attempt, no rotation');
     assert.equal(tracker.isQuotaBlocked('venice-guest'), true, 'cap parks the guest provider 15 min');
   });
 

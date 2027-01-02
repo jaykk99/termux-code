@@ -50,8 +50,9 @@ function withTempDir(fn) {
 }
 
 test('normalizeModelId unifies dot and hyphen deepseek-v4.1-flash-uncensored ids', () => {
-  assert.equal(normalizeModelId('deepseek-v4.1-flash-uncensored'), TARGET_UNCENSORED_MODEL);
-  assert.equal(normalizeModelId(' DeepSeek-V4-1-Flash-Uncensored '), TARGET_UNCENSORED_MODEL);
+  assert.equal(TARGET_UNCENSORED_MODEL, 'olafangensan-glm-4.7-flash-heretic');
+  assert.equal(normalizeModelId('deepseek-v4.1-flash-uncensored'), 'deepseek-v4-1-flash-uncensored');
+  assert.equal(normalizeModelId(' DeepSeek-V4-1-Flash-Uncensored '), 'deepseek-v4-1-flash-uncensored');
 });
 
 test('resolveCandidates returns keyless Venice slots and respects cooldowns', () => {

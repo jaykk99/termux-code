@@ -6,9 +6,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { formatVeniceRunnerFailure } from '../lib/venice-guest.mjs';
+import {
+  formatVeniceRunnerFailure,
+  VENICE_DEEPSEEK_LOGIN_ONLY_MESSAGE,
+  isVeniceDeepSeekLoginOnly,
+} from '../lib/venice-guest.mjs';
 
-export const TARGET_UNCENSORED_MODEL = 'deepseek-v4-1-flash-uncensored';
+export const TARGET_UNCENSORED_MODEL = 'olafangensan-glm-4.7-flash-heretic';
 export const MAX_POOL_SLOTS = 12;
 const DEFAULT_VENICE_BASE = 'https://api.venice.ai/api/v1';
 const DEFAULT_LATENCY_MS = 1000;
@@ -69,7 +73,7 @@ export function normalizeModelId(id) {
   return String(id)
     .trim()
     .toLowerCase()
-    .replace('deepseek-v4.1-flash-uncensored', TARGET_UNCENSORED_MODEL);
+    .replace('deepseek-v4.1-flash-uncensored', 'deepseek-v4-1-flash-uncensored');
 }
 
 /** Guest worker pool: up to MAX_POOL_SLOTS worker URLs, one endpoint, no keys. */
@@ -282,9 +286,16 @@ async function postChatCompletion(provider, url, headers, payload, timeoutMs) {
       const body = await res.text().catch(() => '');
       let data = null;
       try { data = JSON.parse(body); } catch { /* non-JSON error page */ }
-      const line = formatVeniceRunnerFailure({ status: res.status, data, rawBody: body, url: provider.baseUrl, label: 'venice' });
-      const err = new Error(`${provider.name} HTTP ${res.status}: ${line}`);
+      const loginOnly = isVeniceDeepSeekLoginOnly(data, body);
+      const line = loginOnly
+        ? VENICE_DEEPSEEK_LOGIN_ONLY_MESSAGE
+        : formatVeniceRunnerFailure({ status: res.status, data, rawBody: body, url: provider.baseUrl, label: 'venice' });
+      const err = new Error(loginOnly ? line : `${provider.name} HTTP ${res.status}: ${line}`);
       err.status = res.status;
+      if (loginOnly) {
+        err.loginOnly = true;
+        err.retryable = false;
+      }
       const retryAfter = Number(res.headers?.get?.('retry-after'));
       if (Number.isFinite(retryAfter) && retryAfter > 0) {
         err.retryAfterMs = Math.min(retryAfter * 1000, 30_000);
@@ -564,9 +575,9 @@ export async function completeWithFailover({
           const status = firstErr?.status || 0;
           // One retry only for transient server/network trouble. A 429 is this
           // slot's quota or rate limit: rotate instead of spending a second
-          // request on the same slot.
-          const transient =
-            status >= 500 || (!status && (firstErr?.name === 'AbortError' || firstErr?.name === 'TypeError'));
+          // request on the same slot. A login-only model error is final.
+          const transient = !firstErr?.loginOnly && (
+            status >= 500 || (!status && (firstErr?.name === 'AbortError' || firstErr?.name === 'TypeError')));
           if (!transient) throw firstErr;
           const waitMs = Math.min(firstErr.retryAfterMs || 350, 1500);
           await new Promise((r) => setTimeout(r, waitMs));
@@ -577,6 +588,7 @@ export async function completeWithFailover({
         cacheSet(cacheKey, result);
         return result;
       } catch (err) {
+        if (err?.loginOnly) throw err;
         const status = err?.status || 0;
         if (status === 401 || status === 402 || status === 403 || status === 429) {
           // Guest slot is used up: park it long-term so the pool rotates.

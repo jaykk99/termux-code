@@ -21,9 +21,9 @@ import {
 } from '../lib/venice-guest.mjs';
 
 const guestModel = {
-  id: 'deepseek-v4-1-flash-uncensored', provider: 'venice-guest',
+  id: 'olafangensan-glm-4.7-flash-heretic', provider: 'venice-guest',
   providerLabel: 'Venice Guest', auth: 'venice-guest',
-  url: 'https://venice-guest.example.workers.dev', free: true, label: 'DeepSeek uncensored',
+  url: 'https://venice-guest.example.workers.dev', free: true, label: 'GLM 4.7 Flash Heretic',
 };
 const jsonRes = (body, { ok = true, status = 200 } = {}) => ({
   ok, status, statusText: '',
@@ -61,7 +61,7 @@ describe('venice-guest state', () => {
     const now = Date.UTC(2026, 11, 17, 12, 0, 0);
     const today = '2026-12-17';
     const state = { date: today, count: 3, capped: false, models: {
-      [guestModel.id]: { date: today, count: 2 },
+      'deepseek-v4-1-flash-uncensored': { date: today, count: 2 },
       'olafangensan-glm-4.7-flash-heretic': { date: today, count: 1 },
       'broken-model': { date: today, count: 1, reason: 'HTTP 403' },
     }};
@@ -97,12 +97,12 @@ describe('complete() — venice-guest Worker shapes (stubbed)', () => {
   it('old Worker build is named plainly for a non-default model without spending a POST', async (t) => {
     const { env } = await stateEnv(t);
     calls = [];
-    const glm = { ...guestModel, id: 'olafangensan-glm-4.7-flash-heretic', label: 'GLM 4.7 Flash Heretic' };
+    const venice = { ...guestModel, id: 'venice-uncensored-1-2', label: 'Venice Unrestricted 1.2' };
     responder = (url, options) => {
       assert.equal(options.method, 'GET');
       return jsonRes({ ok: true, service: 'venice-guest', model: 'deepseek-v4-1-flash-uncensored' });
     };
-    const err = await complete(glm, [{ role: 'user', content: 'hi' }], env).catch((e) => e);
+    const err = await complete(venice, [{ role: 'user', content: 'hi' }], env).catch((e) => e);
     assert.match(err.message, /old build/i);
     assert.match(err.message, /model not supported/i);
     assert.equal(err.oldWorkerBuild, true);
@@ -113,14 +113,14 @@ describe('complete() — venice-guest Worker shapes (stubbed)', () => {
   it('new Worker model list allows a supported non-default model', async (t) => {
     const { env } = await stateEnv(t);
     calls = [];
-    const glm = { ...guestModel, id: 'olafangensan-glm-4.7-flash-heretic', label: 'GLM 4.7 Flash Heretic' };
+    const venice = { ...guestModel, id: 'venice-uncensored-1-2', label: 'Venice Unrestricted 1.2' };
     responder = (url, options) => {
       if (options.method === 'GET') {
-        return jsonRes({ ok: true, models: ['deepseek-v4-1-flash-uncensored', glm.id], default: guestModel.id });
+        return jsonRes({ ok: true, models: ['deepseek-v4-1-flash-uncensored', 'olafangensan-glm-4.7-flash-heretic', venice.id], default: guestModel.id });
       }
-      return jsonRes({ ok: true, text: 'OK', model: glm.id });
+      return jsonRes({ ok: true, text: 'OK', model: venice.id });
     };
-    const reply = await complete(glm, [{ role: 'user', content: 'hi' }], env);
+    const reply = await complete(venice, [{ role: 'user', content: 'hi' }], env);
     assert.equal(reply.text, 'OK');
     assert.equal(calls.length, 2);
     assert.equal(calls[0].options.method, 'GET');

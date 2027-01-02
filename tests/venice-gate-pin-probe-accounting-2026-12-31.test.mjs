@@ -11,15 +11,17 @@ import { readVeniceGuestState, veniceGuestRemaining } from '../lib/venice-guest.
 
 const ds = { provider: 'venice-guest', id: 'deepseek-v4-1-flash-uncensored', tools: false };
 const glm = { provider: 'venice-guest', id: 'olafangensan-glm-4.7-flash-heretic', tools: false };
+const venice = { provider: 'venice-guest', id: 'venice-uncensored-1-2', tools: false };
 const other = { provider: 'inferway', id: 'qwen/qwen4-35b-a3b-uncensored', tools: false };
 
-test('venice-two gate lease is exactly GLM+DeepSeek, no substitute, no probe burn', () => {
-  const lease = veniceTwoGateLease([other, glm, ds, { provider: 'kilo', id: 'kilo-auto/free' }], {});
+test('venice-two gate lease is exactly the three guest models, no substitute, no probe burn', () => {
+  const lease = veniceTwoGateLease([other, glm, ds, venice, { provider: 'kilo', id: 'kilo-auto/free' }], {});
   assert.equal(lease.ok, true);
   assert.equal(lease.venicePinned, true);
   assert.deepEqual(lease.passers.map((r) => r.name).sort(), [
     'venice-guest/deepseek-v4-1-flash-uncensored',
     'venice-guest/olafangensan-glm-4.7-flash-heretic',
+    'venice-guest/venice-uncensored-1-2',
   ]);
   assert.ok(lease.routes.every((r) => r.ms === 0 && /not burned on gate/.test(r.status)));
 });

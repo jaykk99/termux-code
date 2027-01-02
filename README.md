@@ -590,7 +590,7 @@ Free first (a free tier or a free key):
 | `glm-5-3-flash-uncensored` | LLM7 · same base URL | `LLM7_API_KEY` (free key) | 1M ctx, tools + reasoning |
 | `0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF` | Hugging Face pool | `HF_TOKEN` | Qwen3.8 27B Heretic, text route |
 | Any online uncensored worker | AI Horde | none | free queue, 512-token output cap; workers over 100 queued or 60s eta are skipped |
-| `deepseek-v4-1-flash-uncensored` (default), `olafangensan-glm-4.7-flash-heretic`, `venice-uncensored-1-2` | Venice Guest (Worker) | none | ~8 prompts/day shared cap, ~1 min/reply, last resort |
+| `olafangensan-glm-4.7-flash-heretic` (default), `venice-uncensored-1-2`, `deepseek-v4-1-flash-uncensored` | Venice Guest (Worker) | none | ~8 prompts/day shared cap, ~1 min/reply, last resort; DeepSeek is login-only now (use GLM 4.7 Flash Heretic or Venice Unrestricted 1.2) |
 
 Cheap paid builds (clearly marked `paid` in `/models`):
 

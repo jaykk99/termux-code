@@ -479,7 +479,7 @@ describe('explicit Venice pin, dead-local endpoint (no live probes)', () => {
           },
           new Set(), { manualModel: true }),
         (err) => {
-          assert.match(err.message, /Pinned model venice-guest\/deepseek-v4-1-flash-uncensored failed/);
+          assert.match(err.message, /Pinned model venice-guest\/olafangensan-glm-4.7-flash-heretic failed/);
           assert.match(err.message, /no other provider was substituted/);
           assert.deepEqual(err.attempts.map((a) => a.provider), ['venice-guest']);
           return true;
