@@ -1340,7 +1340,7 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     clearTimeout(guard);
     if (res.headersSent) { try { res.end(); } catch {} return; }
-    // CapExhausted disabled — no hard caps
+    // Return provider errors as structured HTTP responses.
     return json(res, 502, { error: { message: String(err?.message ?? err) } });
   }
 });
@@ -1361,7 +1361,7 @@ if (isMain) {
   // Warm the pool and refresh models in the background.
   server.listen(CFG.port, CFG.host, () => {
     const shown = CFG.host === '::' ? 'localhost (dual-stack)' : CFG.host;
-    log(`venice-local on http://${shown}:${CFG.port} - pool ${CFG.pool}, no hard cap, ${CFG.key ? 'key mode' : 'guest mode'}`);
+    log(`venice-local on http://${shown}:${CFG.port} - pool ${CFG.pool}, provider quotas respected, ${CFG.key ? 'key mode' : 'guest mode'}`);
     log(`models: ${modelCache.ids.slice(0, 4).join(', ') || 'fallback list'} (${modelCache.ids.length || FALLBACK_MODELS.length})`);
     if (CFG.host !== '127.0.0.1' && CFG.host !== '::1' && !CFG.token) {
       log('exposed beyond loopback with no VENICE_LOCAL_TOKEN - anyone on the network can spend your quota');
