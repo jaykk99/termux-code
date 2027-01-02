@@ -134,7 +134,7 @@ class CapExhausted extends Error {
   constructor(n) { super(`guest cap after ${n} rotations`); this.status = 429; }
 }
 
-// ─── fingerprint ─────────────────────────────────────────────────────────────
+// ─── browser session ─────────────────────────────────────────────────────────
 // Use the browser's ordinary platform identity; do not spoof fingerprints or rotate proxies.\n\n// ─── page transport ──────────────────────────────────────────────────────────
 // Everything upstream runs inside the page: same origin, cookies, cf_clearance,
 // proxy, TLS fingerprint. Nothing leaves from undici.
