@@ -14,7 +14,7 @@
 //
 // Knobs (all optional):
 //   HOST (default :: = dual-stack), PORT, VENICE_LOCAL_TOKEN,
-//   VENICE_POOL_SIZE, VENICE_MAX_WAIT_MS, VENICE_MAX_ROTATIONS,
+//   VENICE_MAX_WAIT_MS, VENICE_MAX_ROTATIONS,
 //   VENICE_REQUEST_TIMEOUT_MS, VENICE_REPLY_WAIT_MS,
 //   VENICE_IDENTITY_TTL_MS, VENICE_DEBUG, VENICE_API_KEY
 //
@@ -41,7 +41,7 @@ const CFG = {
   host: process.env.HOST ?? '::',
   port: Number(process.env.PORT ?? 8787),
   token: process.env.VENICE_LOCAL_TOKEN ?? '',
-  pool: Number(process.env.VENICE_POOL_SIZE ?? (process.platform === 'android' ? 2 : 3)),
+  pool: 1,
   maxRotations: Number(process.env.VENICE_MAX_ROTATIONS ?? 3),
   maxWait: Number(process.env.VENICE_MAX_WAIT_MS ?? 300000),
   requestTimeoutMs: Number(process.env.VENICE_REQUEST_TIMEOUT_MS ?? 300000),
