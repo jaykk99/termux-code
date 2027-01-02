@@ -1,10 +1,8 @@
 #!/usr/bin/env node
 // runner/venice-local.mjs
 //
-// Local Venice runner. Anonymous guest flow, no API key. Rotates browser
-// identities so the guest cap rotates with them, and routes every upstream
-// call through the page so cookies, cf_clearance, TLS fingerprint and the
-// context proxy all apply.
+// Local Venice runner. Uses the browser's normal identity and session. Provider
+// guest quotas and rate limits are respected; no identity or proxy rotation.
 //
 //   pkg install chromium nodejs-lts
 //   export PUPPETEER_SKIP_DOWNLOAD=1 PUPPETEER_EXECUTABLE_PATH=$(command -v chromium)
