@@ -181,6 +181,36 @@ test('3b buffered JSON reply: stream still requested, TTFT honestly absent', asy
   assert.equal(reply.ttftMs, undefined);
 });
 
+test('4b Worker pre-submit failure is not charged as a submitted guest reply', async () => {
+  const env = envFor();
+  let submitted = 0;
+  await withFetch(async (_url, options) => {
+    assert.equal(options.method, 'POST');
+    return sseRes([{
+      ok: false,
+      error: 'Browser Rendering launch failed before prompt submission',
+      retryable: true,
+      preSubmit: true,
+      guestReplySpent: false,
+    }]);
+  }, async (calls) => {
+    await assert.rejects(
+      complete({ ...ds, url: env.VENICE_GUEST_ENDPOINT },
+        [{ role: 'user', content: 'hi' }], env, [], {
+          pinned: true,
+          onSubmitted: () => { submitted += 1; },
+        }),
+      (err) => {
+        assert.equal(err.preSubmit, true);
+        assert.notEqual(err.submitted, true);
+        return /before prompt submission/.test(err.message);
+      },
+    );
+    assert.equal(calls.length, 1, 'one client POST only; Worker owns its single safe pre-submit retry');
+    assert.equal(submitted, 0, 'no submission callback for a Worker pre-submit failure');
+  });
+});
+
 test('5 pinned GLM skips health GET; probe failures negative-cache; prewarm dedupes', async () => {
   resetVeniceGuestProbeCache();
   const env = envFor();
