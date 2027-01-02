@@ -18,7 +18,7 @@
 //   HOST (default :: = dual-stack), PORT, VENICE_LOCAL_TOKEN,
 //   VENICE_POOL_SIZE, VENICE_MAX_WAIT_MS, VENICE_MAX_ROTATIONS,
 //   VENICE_REQUEST_TIMEOUT_MS, VENICE_REPLY_WAIT_MS,
-//   VENICE_IDENTITY_TTL_MS, VENICE_PROXIES, VENICE_DEBUG, VENICE_API_KEY
+//   VENICE_IDENTITY_TTL_MS, VENICE_DEBUG, VENICE_API_KEY
 //
 // VENICE_API_KEY is optional; if set it is used as the bearer and discovery
 // is skipped. Traffic still goes through the browser.
@@ -49,7 +49,6 @@ const CFG = {
   requestTimeoutMs: Number(process.env.VENICE_REQUEST_TIMEOUT_MS ?? 300000),
   replyWaitMs: REPLY_WAIT_MS,
   recycleMs: Number(process.env.VENICE_IDENTITY_TTL_MS ?? 900000),
-  proxies: (process.env.VENICE_PROXIES ?? '').split(',').map((s) => s.trim()).filter(Boolean),
   base: 'https://venice.ai',
   apiPath: '/api/v1',
   key: process.env.VENICE_API_KEY ?? '',
@@ -138,68 +137,7 @@ class CapExhausted extends Error {
 }
 
 // ─── fingerprint ─────────────────────────────────────────────────────────────
-const UA_DESKTOP = [
-  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-];
-const UA_ANDROID = [
-  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
-  'Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
-];
-const UA_POOL = process.platform === 'android' ? UA_ANDROID : UA_DESKTOP;
-const TZ_POOL = ['America/New_York', 'America/Chicago', 'Europe/Berlin', 'Europe/London', 'Asia/Tokyo', 'Australia/Sydney'];
-
-const fpScript = (seed, ua) => {
-  const ver = (ua.match(/Chrome\/(\d+)/) || [0, '131'])[1];
-  const mobile = /Android|Mobile/i.test(ua);
-  const plat = mobile ? 'Android' : 'Linux';
-  return `(() => {
-  let s = ${seed >>> 0};
-  const rnd = () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296;
-  const def = (o, k, g) => { try { Object.defineProperty(o, k, { get: g, configurable: true }); } catch {} };
-  const brands = [
-    { brand: 'Chromium', version: '${ver}' },
-    { brand: 'Google Chrome', version: '${ver}' },
-    { brand: 'Not_A Brand', version: '24' },
-  ];
-  def(Navigator.prototype, 'webdriver', () => false);
-  def(Navigator.prototype, 'hardwareConcurrency', () => [4, 8, 12][Math.floor(rnd() * 3)]);
-  def(Navigator.prototype, 'deviceMemory', () => [4, 8][Math.floor(rnd() * 2)]);
-  def(Navigator.prototype, 'languages', () => ['en-US', 'en']);
-  def(Navigator.prototype, 'userAgentData', () => ({
-    brands, mobile: ${mobile}, platform: '${plat}',
-    getHighEntropyValues: async () => ({
-      brands, mobile: ${mobile}, platform: '${plat}', platformVersion: '6.1.0',
-      architecture: 'x86', bitness: '64', model: '', uaFullVersion: '${ver}.0.0.0',
-      fullVersionList: brands,
-    }),
-    toJSON: () => ({ brands, mobile: ${mobile}, platform: '${plat}' }),
-  }));
-  def(Screen.prototype, 'colorDepth', () => 24);
-  const jitter = (v) => (v + Math.floor(rnd() * 5) - 2) & 255;
-  const orig = HTMLCanvasElement.prototype.toDataURL;
-  HTMLCanvasElement.prototype.toDataURL = function (...a) {
-    try {
-      const c = this.getContext('2d');
-      if (c && this.width && this.height) {
-        const d = c.getImageData(0, 0, Math.min(this.width, 4), Math.min(this.height, 4));
-        for (let i = 0; i < d.data.length; i += 4) d.data[i] = jitter(d.data[i]);
-        c.putImageData(d, 0, 0);
-      }
-    } catch {}
-    return orig.apply(this, a);
-  };
-  const gp = WebGLRenderingContext.prototype.getParameter;
-  WebGLRenderingContext.prototype.getParameter = function (p) {
-    if (p === 37445) return 'Intel Inc.';
-    if (p === 37446) return 'Intel Iris OpenGL Engine';
-    return gp.call(this, p);
-  };
-})();`;
-};
-
-// ─── page transport ──────────────────────────────────────────────────────────
+// Use the browser's ordinary platform identity; do not spoof fingerprints or rotate proxies.\n\n// ─── page transport ──────────────────────────────────────────────────────────
 // Everything upstream runs inside the page: same origin, cookies, cf_clearance,
 // proxy, TLS fingerprint. Nothing leaves from undici.
 
@@ -461,22 +399,12 @@ class IdentityPool {
   async spawn() {
     if (this.live.size >= CFG.pool * 2) throw new Error('pool saturated');
     const browser = await this.launch();
-    const seed = crypto.randomBytes(4).readUInt32LE(0);
-    const proxy = CFG.proxies.length ? pick(CFG.proxies, this.seq) : null;
-
-    let ctx;
-    try { ctx = await browser.createBrowserContext(proxy ? { proxyServer: proxy } : {}); }
-    catch { ctx = await browser.createBrowserContext(); }
-
+    const ctx = await browser.createBrowserContext();
     const page = await ctx.newPage();
-    const ua = pick(UA_POOL, seed);
-    const ident = { id: ++this.seq, ctx, page, seed, uses: 0, busy: false, born: Date.now(), proxy, ua, auth: null, cookieNames: [] };
+    const ident = { id: ++this.seq, ctx, page, uses: 0, busy: false, born: Date.now(), auth: null, cookieNames: [] };
 
-    await page.evaluateOnNewDocument(fpScript(seed, ua));
-    await page.setUserAgent(ua);
-    await page.setViewport({ width: 1280 + (seed % 160), height: 800 + (seed % 120) });
+    await page.setViewport({ width: 1280, height: 800 });
     await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
-    try { await page.emulateTimezone(pick(TZ_POOL, seed)); } catch {}
 
     try {
       await page.goto('https://venice.ai/chat/classic', { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -575,7 +503,7 @@ class IdentityPool {
       served: this.served,
       learnedCap: 'none',
       pool: CFG.pool,
-      proxies: CFG.proxies.length,
+      proxies: 0,
     };
   }
 
@@ -595,13 +523,8 @@ export async function recycleIdentityPage(ident) {
     throw new Error(`identity #${ident.id} has no browser context for page reuse`);
   }
   const page = await ident.ctx.newPage();
-  const seed = Number.isFinite(Number(ident.seed)) ? Number(ident.seed) : 1;
-  const ua = ident.ua || pick(UA_POOL, seed);
-  await page.evaluateOnNewDocument(fpScript(seed, ua));
-  await page.setUserAgent(ua);
-  await page.setViewport({ width: 1280 + (seed % 160), height: 800 + (seed % 120) });
+  await page.setViewport({ width: 1280, height: 800 });
   await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
-  try { await page.emulateTimezone(pick(TZ_POOL, seed)); } catch {}
   ident.page = page;
   try {
     await page.goto('https://venice.ai/chat/classic', { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -1376,7 +1299,7 @@ const server = http.createServer(async (req, res) => {
       if (probeRun.ident) pool.release(probeRun.ident);
       return json(res, 200, {
         chromium: process.env.PUPPETEER_EXECUTABLE_PATH || 'bundled',
-        proxyPool: CFG.proxies.length,
+        proxyPool: 0,
         listener: `${CFG.host}:${CFG.port}`,
         probe: probeRun.out,
         stats: pool.stats(),
