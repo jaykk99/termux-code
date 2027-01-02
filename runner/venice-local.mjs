@@ -88,11 +88,11 @@ function persist() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { try { writeFileSync(CFG.stateFile, JSON.stringify(state)); } catch {} }, 500);
 }
-const capLimit = () => 1000; // no hard cap — rotate freely
+const capLimit = () => 8;
 
 // only the daily/guest cap moves the learned ceiling; bursts never shrink it
 function noteHardCap(hitAt) {
-  // Hard caps disabled — just record the hit, don't lower any ceiling
+  // Record a provider cap; never obtain a fresh guest identity to bypass it.
   state.hits = (state.hits ?? 0) + 1;
   persist();
 }
@@ -127,7 +127,7 @@ const textOf = (x) => (x && typeof x === 'object' ? x.body ?? x.text ?? x.messag
 const statusOf = (x) => (x && typeof x === 'object' ? x.status ?? x.statusCode : null);
 const match = (res, x) => res.some((re) => re.test(textOf(x)));
 
-const isHardCap = (x) => false; // no hard caps — rotate freely
+const isHardCap = (x) => match(HARD_CAP, x);
 const isBurst = (x) => statusOf(x) === 429 && !match(HARD_CAP, x);
 const isAuth = (x) => statusOf(x) === 401 || match(AUTH, x);
 const isChallenge = (x) => match(CHALLENGE, x);
@@ -962,23 +962,26 @@ export async function runWithIdentity(fn, deadlineOverride, poolImpl = pool) {
     const isLast = attempts >= maxAttempts || Date.now() > deadline;
 
     switch (outcome) {
-      case 'cap':
-        // Real guest cap — lower the learned ceiling and rotate to a fresh identity
+      case 'cap': {
+        // A daily/guest cap applies to the service, not this browser.
+        // Stop here; never rotate identities or proxies to get around it.
         noteHardCap(ident.uses + 1);
-        poolImpl.discard(ident);
+        poolImpl.release(ident);
         lastIdent = null;
-        break;
-      case 'burst':
+        lastOut = { status: 429, text: outText || 'Venice guest quota reached; wait for the provider reset or use an authorized API key.' };
+        lastReason = lastOut.text;
+        return { out: lastOut, ident: null, attempts, failed: true, lastReason };
+      }
+      case 'burst': {
+        // Treat upstream 429 as a real cooldown signal. Do not rotate browser
+        // identities or IPs; return the rate-limit response to the caller.
         noteBurst();
-        if ((ident.bursts = (ident.bursts ?? 0) + 1) <= CFG.maxBurst) {
-          if (!isLast) await sleep(CFG.burstBackoff * ident.bursts);
-          poolImpl.release(ident);
-        } else {
-          ident.bursts = 0;
-          poolImpl.discard(ident);
-        }
+        poolImpl.release(ident);
         lastIdent = null;
-        break;
+        lastOut = { status: 429, text: outText || 'Venice upstream rate limit; retry after the provider cooldown.' };
+        lastReason = lastOut.text;
+        return { out: lastOut, ident: null, attempts, failed: true, lastReason };
+      }
       case 'model':
         if ((ident.modelTries = (ident.modelTries ?? 0) + 1) <= CFG.maxModelTries) {
           poolImpl.release(ident);
