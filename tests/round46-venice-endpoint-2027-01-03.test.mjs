@@ -11,6 +11,7 @@ import {
   handleHealth,
   handleSelftest,
   resetRunnerHealthState,
+  runWithIdentity,
 } from '../runner/venice-local.mjs';
 import {
   resolveVeniceGuestEndpoint,
@@ -21,7 +22,6 @@ import {
   LOCAL_VENICE_RUNNER_URL,
   VENICE_GUEST_WORKER_URL,
 } from '../lib/venice-guest-endpoint.mjs';
-import { runWithIdentity } from '../runner/venice-local.mjs';
 import { complete } from '../lib/agent.mjs';
 
 function fakeReq(body) {
