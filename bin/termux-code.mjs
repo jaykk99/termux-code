@@ -15065,7 +15065,7 @@ async function main(workspaceOverride = null) {
   // only when /health says ok:true AND its browser is usable (and no failed
   // selftest is recorded); otherwise use the remote Worker URL. Never switch
   // endpoints after a failed call (that would be a second egress IP).
-  if (!process.env.VENICE_WORKER_URLS) {
+  if (!process.env.VENICE_GUEST_ENDPOINT) {
     try {
       const startRunner = async () => {
         const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
