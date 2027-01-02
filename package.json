@@ -549,6 +549,7 @@
     "tests/round44-venice-selftest-client-2027-01-01.test.mjs",
     "tests/round45-venice-guest-2027-01-02.test.mjs",
     "tests/round46-venice-endpoint-2027-01-03.test.mjs",
-    "tests/round47-guest-model-catalogue-2027-01-03.test.mjs"
+    "tests/round47-guest-model-catalogue-2027-01-03.test.mjs",
+    "tests/round48-cli-split-guard-2027-01-03.test.mjs"
   ]
 }
