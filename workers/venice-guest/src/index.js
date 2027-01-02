@@ -16,11 +16,10 @@ async function forwardToRunner(request, env) {
   }
   let target;
   try {
-    target = new URL(request.url);
-    const runner = new URL(base);
-    runner.pathname = target.pathname;
-    runner.search = target.search;
-    target = runner;
+    const incoming = new URL(request.url);
+    target = new URL(base);
+    target.pathname = incoming.pathname;
+    target.search = incoming.search;
   } catch {
     return json({ ok: false, error: "VENICE_RUNNER_URL must be a valid HTTPS URL." }, 503);
   }
@@ -47,13 +46,14 @@ async function forwardToRunner(request, env) {
   }
 }
 
+const cloudflareCore = createVeniceGuestCore({
+  launchBrowser: (env, opts) => puppeteer.launch(env.BROWSER, opts),
+  browserLimits: (env) => puppeteer.limits(env.BROWSER),
+});
+
 export default {
   async fetch(request, env) {
     if (env.VENICE_RUNNER_URL) return forwardToRunner(request, env);
-    const core = createVeniceGuestCore({
-      launchBrowser: (workerEnv, opts) => puppeteer.launch(workerEnv.BROWSER, opts),
-      browserLimits: (workerEnv) => puppeteer.limits(workerEnv.BROWSER),
-    });
-    return core.fetch(request, env);
+    return cloudflareCore.fetch(request, env);
   },
 };
