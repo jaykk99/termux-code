@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { formatVeniceRunnerFailure } from '../lib/venice-guest.mjs';
 
 export const TARGET_UNCENSORED_MODEL = 'deepseek-v4-1-flash-uncensored';
 export const MAX_POOL_SLOTS = 12;
@@ -279,7 +280,10 @@ async function postChatCompletion(provider, url, headers, payload, timeoutMs) {
 
     if (!res.ok) {
       const body = await res.text().catch(() => '');
-      const err = new Error(`${provider.name} HTTP ${res.status}: ${body.slice(0, 240)}`);
+      let data = null;
+      try { data = JSON.parse(body); } catch { /* non-JSON error page */ }
+      const line = formatVeniceRunnerFailure({ status: res.status, data, rawBody: body, url: provider.baseUrl, label: 'venice' });
+      const err = new Error(`${provider.name} HTTP ${res.status}: ${line}`);
       err.status = res.status;
       const retryAfter = Number(res.headers?.get?.('retry-after'));
       if (Number.isFinite(retryAfter) && retryAfter > 0) {
@@ -302,6 +306,11 @@ async function postChatCompletion(provider, url, headers, payload, timeoutMs) {
       usage: data.usage || { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
       costUsd: 0,
     };
+  } catch (err) {
+    if (err?.status) throw err;
+    const wrapped = new Error(`${provider.name} request failed at ${provider.baseUrl}: ${err?.message || err}`);
+    wrapped.cause = err;
+    throw wrapped;
   } finally {
     done();
   }

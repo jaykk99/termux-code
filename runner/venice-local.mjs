@@ -38,15 +38,15 @@ import {
 } from './venice-extract.mjs';
 
 // ─── config ──────────────────────────────────────────────────────────────────
-const REPLY_WAIT_MS = Math.max(90000, Number(process.env.VENICE_REPLY_WAIT_MS ?? 90000));
+const REPLY_WAIT_MS = Math.max(20000, Number(process.env.VENICE_REPLY_WAIT_MS ?? 120000));
 const CFG = {
   host: process.env.HOST ?? '::',
   port: Number(process.env.PORT ?? 8787),
   token: process.env.VENICE_LOCAL_TOKEN ?? '',
   pool: Number(process.env.VENICE_POOL_SIZE ?? (process.platform === 'android' ? 2 : 3)),
   maxRotations: Number(process.env.VENICE_MAX_ROTATIONS ?? 3),
-  maxWait: Number(process.env.VENICE_MAX_WAIT_MS ?? 120000),
-  requestTimeoutMs: Number(process.env.VENICE_REQUEST_TIMEOUT_MS ?? 180000),
+  maxWait: Number(process.env.VENICE_MAX_WAIT_MS ?? 300000),
+  requestTimeoutMs: Number(process.env.VENICE_REQUEST_TIMEOUT_MS ?? 300000),
   replyWaitMs: REPLY_WAIT_MS,
   recycleMs: Number(process.env.VENICE_IDENTITY_TTL_MS ?? 900000),
   proxies: (process.env.VENICE_PROXIES ?? '').split(',').map((s) => s.trim()).filter(Boolean),
@@ -232,7 +232,7 @@ async function pageFetch(ident, path, { method = 'GET', body = null, accept = 'a
   return withTimeout(work, timeoutMs + 5000, `pageFetch timeout ${path}`).catch((e) => ({ status: 0, text: String(e.message || e) }));
 }
 
-async function openStream(ident, payload) {
+async function openStream(ident, payload, waitMs = CFG.replyWaitMs) {
   const started = await ident.page.evaluate((p, body) => {
     const s = { chunks: [], done: false, status: 0, err: null, reader: null, aborted: false };
     window.__vn = s;
@@ -259,7 +259,7 @@ async function openStream(ident, payload) {
 
   if (started && started.status === 0) return { status: 0, text: started.text };
 
-  const deadline = Date.now() + CFG.firstChunkMs;
+  const deadline = Date.now() + Math.max(1, Number(waitMs) || CFG.replyWaitMs);
   let acc = '';
   for (;;) {
     const st = await ident.page.evaluate(DRAIN_SRC).catch(() => ({ gone: true }));
@@ -464,7 +464,7 @@ class IdentityPool {
 
     const page = await ctx.newPage();
     const ua = pick(UA_POOL, seed);
-    const ident = { id: ++this.seq, ctx, page, uses: 0, busy: false, born: Date.now(), proxy, ua, auth: null, cookieNames: [] };
+    const ident = { id: ++this.seq, ctx, page, seed, uses: 0, busy: false, born: Date.now(), proxy, ua, auth: null, cookieNames: [] };
 
     await page.evaluateOnNewDocument(fpScript(seed, ua));
     await page.setUserAgent(ua);
@@ -483,6 +483,8 @@ class IdentityPool {
     this.live.add(ident);
     return ident;
   }
+
+  async recyclePage(ident) { return recycleIdentityPage(ident); }
 
   stale(ident) { return Date.now() - ident.born > CFG.recycleMs; }
 
@@ -578,13 +580,39 @@ class IdentityPool {
   }
 }
 
+// Soft-failure retry: open a fresh page in the SAME browser context, so the
+// browser stays warm and cookies/fingerprint carry over. No new browser launch.
+export async function recycleIdentityPage(ident) {
+  const old = ident.page;
+  if (old) { try { await old.close(); } catch {} }
+  if (!ident.ctx || typeof ident.ctx.newPage !== 'function') {
+    throw new Error(`identity #${ident.id} has no browser context for page reuse`);
+  }
+  const page = await ident.ctx.newPage();
+  const seed = Number.isFinite(Number(ident.seed)) ? Number(ident.seed) : 1;
+  const ua = ident.ua || pick(UA_POOL, seed);
+  await page.evaluateOnNewDocument(fpScript(seed, ua));
+  await page.setUserAgent(ua);
+  await page.setViewport({ width: 1280 + (seed % 160), height: 800 + (seed % 120) });
+  await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
+  try { await page.emulateTimezone(pick(TZ_POOL, seed)); } catch {}
+  ident.page = page;
+  try {
+    await page.goto('https://venice.ai/chat/classic', { waitUntil: 'domcontentloaded', timeout: 30000 });
+    for (let i = 0; i < 3 && isChallenge(await page.content().catch(() => '')); i++) await sleep(2000);
+    await sleep(600 + (seed % 1400));
+    dbg(`#${ident.id} new page in same browser landed on ${page.url()}`);
+  } catch (err) { dbg(`new page warm-up failed on #${ident.id}: ${err.message}`); }
+  return ident;
+}
+
 const pool = new IdentityPool();
 
 // ─── venice calls ────────────────────────────────────────────────────────────
 const OUTERFACE_URL = 'https://outerface.venice.ai/api/inference/model_router_v3';
 const chatApiUrl = () => `${CFG.base}${CFG.apiPath}/chat/completions`;
 
-export async function chatOnce(ident, { messages, prompt, model }) {
+export async function chatOnce(ident, { messages, prompt, model, replyWaitMs }) {
   // Prefer a direct API call from the page context (has cookies, no CORS).
   // Fall back to the UI path only if the API call fails.
   const payload = {
@@ -753,7 +781,7 @@ export async function chatOnce(ident, { messages, prompt, model }) {
     submitVia,
     id: ident.id,
     log,
-    maxMs: CFG.replyWaitMs,
+    maxMs: Number.isFinite(Number(replyWaitMs)) && Number(replyWaitMs) > 0 ? Number(replyWaitMs) : CFG.replyWaitMs,
     stableMs: 2000,
     idleStableMs: 4000,
     sleepFn: sleep,
@@ -849,8 +877,15 @@ export async function runWithIdentity(fn, deadlineOverride, poolImpl = pool) {
   let lastOut = null;
   let lastReason = '';
   let lastIdent = null;
+  let heldIdent = null;
 
+  const releaseHeld = () => {
+    if (!heldIdent) return;
+    try { poolImpl.release(heldIdent); } catch { /* best effort */ }
+    heldIdent = null;
+  };
   const gaveUp = (reason) => {
+    releaseHeld();
     const out = lastOut ?? { status: 504, text: reason || 'no reply before deadline' };
     const why = reason || lastReason || out.text || 'no reply';
     log(`venice call gave up after ${attempts} attempts: ${why}`);
@@ -862,22 +897,31 @@ export async function runWithIdentity(fn, deadlineOverride, poolImpl = pool) {
     if (attempts >= maxAttempts) return gaveUp(lastReason || `attempt cap ${maxAttempts} reached`);
 
     let ident;
-    try {
-      ident = await poolImpl.acquire(deadline);
-    } catch (err) {
-      const msg = String(err?.message ?? err);
-      lastReason = msg;
-      if (!lastOut) lastOut = { status: 504, text: msg };
-      return gaveUp(msg);
+    if (heldIdent) {
+      ident = heldIdent;
+      heldIdent = null;
+    } else {
+      try {
+        ident = await poolImpl.acquire(deadline);
+      } catch (err) {
+        const msg = String(err?.message ?? err);
+        lastReason = msg;
+        if (!lastOut) lastOut = { status: 504, text: msg };
+        return gaveUp(msg);
+      }
     }
     attempts++;
     lastIdent = ident;
     dbg(`#${ident.id} acquired (uses=${ident.uses})`);
+    // Give each attempt min(replyWaitMs, time left) so a slow reply is not
+    // cut early when the overall request deadline still has time.
+    const remaining = Math.max(0, deadline - Date.now());
+    const attemptBudget = Math.min(CFG.replyWaitMs, remaining);
     let outcome = 'fail';
     let out = null;
 
     try {
-      out = await fn(ident, model);
+      out = await fn(ident, model, attemptBudget);
       model = out?.model ?? model;
       const text = typeof out?.text === 'string' ? out.text : '';
       const ok = out?.status === 200 && (out?.stream === true || text.trim().length > 0);
@@ -939,9 +983,30 @@ export async function runWithIdentity(fn, deadlineOverride, poolImpl = pool) {
         }
         lastIdent = null;
         break;
+      case 'fail':
+        // Soft failure (no reply yet, slow stream, composer missing). Reuse
+        // the same browser and open a new page there for the retry. On the
+        // last attempt just release the identity.
+        if (isLast) {
+          poolImpl.release(ident);
+          lastIdent = null;
+        } else {
+          try {
+            if (typeof poolImpl.recyclePage === 'function') await poolImpl.recyclePage(ident);
+            else await recycleIdentityPage(ident);
+            heldIdent = ident;
+            lastIdent = null;
+            if (attempts === 1) log(`second attempt in same browser id=${ident.id}`);
+            else log(`attempt ${attempts + 1} in same browser id=${ident.id}`);
+          } catch (err) {
+            dbg(`#${ident.id} page recycle failed: ${textOf(err).slice(0, 160)}`);
+            poolImpl.discard(ident);
+            lastIdent = null;
+          }
+        }
+        break;
       default:
-        // Soft failure (no reply, composer missing, etc.). On the last attempt
-        // release the identity instead of discarding it.
+        // Challenge/auth/other: rotate to a fresh identity.
         if (isLast) poolImpl.release(ident);
         else poolImpl.discard(ident);
         lastIdent = null;
@@ -1071,8 +1136,9 @@ export async function handleNative(req, res, deps = {}) {
 
   if (!stream) {
     let run;
-    try { run = await runWith((ident, m) => complete(ident, { messages, prompt, model: m ?? model })); }
-    catch (err) { run = catchFailure(err); }
+    try {
+      run = await runWith((ident, m, budget) => complete(ident, { messages, prompt, model: m ?? model, replyWaitMs: budget }), responseDeadline);
+    } catch (err) { run = catchFailure(err); }
     if (run.ident) poolRef.release(run.ident);
     const text = typeof run.out?.text === 'string' ? run.out.text : '';
     if (run.failed || run.out?.status !== 200 || !text.trim()) {
@@ -1083,12 +1149,12 @@ export async function handleNative(req, res, deps = {}) {
 
   let run;
   try {
-    run = await runWith(async (ident, m) => {
+    run = await runWith(async (ident, m, budget) => {
       const auth = await authFor(ident);
       if (!auth) return { status: 401, text: 'no guest credential resolved' };
-      const out = await openStream(ident, { model: m ?? model, messages, prompt, stream: true, temperature: 0.9 });
+      const out = await openStream(ident, { model: m ?? model, messages, prompt, stream: true, temperature: 0.9 }, budget);
       return out.status === 401 || out.status === 403 ? ((ident.auth = null), out) : out;
-    });
+    }, responseDeadline);
   } catch (err) {
     return json(res, 502, failureBody(catchFailure(err)));
   }
@@ -1122,8 +1188,9 @@ export async function handleOpenAI(req, res, deps = {}) {
 
   if (!stream) {
     let run;
-    try { run = await runWith((ident, m) => complete(ident, { messages, prompt, model: m ?? model })); }
-    catch (err) { run = catchFailure(err); }
+    try {
+      run = await runWith((ident, m, budget) => complete(ident, { messages, prompt, model: m ?? model, replyWaitMs: budget }), responseDeadline);
+    } catch (err) { run = catchFailure(err); }
     if (run.ident) poolRef.release(run.ident);
     const text = typeof run.out?.text === 'string' ? run.out.text : '';
     if (run.failed || run.out?.status !== 200 || !text.trim()) {
@@ -1141,12 +1208,12 @@ export async function handleOpenAI(req, res, deps = {}) {
 
   let run;
   try {
-    run = await runWith(async (ident, m) => {
+    run = await runWith(async (ident, m, budget) => {
       const auth = await authFor(ident);
       if (!auth) return { status: 401, text: 'no guest credential resolved' };
-      const out = await openStream(ident, { model: m ?? model, messages, prompt, stream: true, temperature: 0.9 });
+      const out = await openStream(ident, { model: m ?? model, messages, prompt, stream: true, temperature: 0.9 }, budget);
       return out.status === 401 || out.status === 403 ? ((ident.auth = null), out) : out;
-    });
+    }, responseDeadline);
   } catch (err) {
     return json(res, 502, failureBody(catchFailure(err)));
   }
@@ -1167,6 +1234,48 @@ export async function handleOpenAI(req, res, deps = {}) {
   else { poolRef.discard(run.ident); res.write(`data: ${JSON.stringify({ error: { message: how } })}\n\n`); }
   res.write('data: [DONE]\n\n');
   res.end();
+}
+
+export async function handleSelftest(req, res, deps = {}) {
+  const runWith = deps.runWithIdentity ?? runWithIdentity;
+  const poolRef = deps.pool ?? pool;
+  const modelsFn = deps.models ?? models;
+  const body = await readBody(req);
+  const prompt = String(body?.prompt ?? '').trim();
+  if (!prompt) return json(res, 400, { ok: false, error: { message: 'prompt required', attempts: 0, lastReason: 'prompt required' } });
+  const model = body.model ?? (await modelsFn())[0];
+  const started = Date.now();
+  const deadline = started + CFG.requestTimeoutMs;
+  const messages = [{ role: 'user', content: prompt }];
+  let run;
+  try {
+    run = await runWith(
+      (ident, m, budget) => complete(ident, { messages, prompt, model: m ?? model, replyWaitMs: budget }),
+      deadline,
+    );
+  } catch (err) {
+    run = catchFailure(err);
+  }
+  if (run.ident) poolRef.release(run.ident);
+  const text = typeof run.out?.text === 'string' ? run.out.text.trim() : '';
+  const attempts = run.attempts ?? 0;
+  const ok = !run.failed && run.out?.status === 200 && text.length > 0;
+  const ms = Date.now() - started;
+  const lastReason = ok ? null : (run.lastReason || text || 'no reply');
+  log(`selftest ok=${ok} ms=${ms} attempts=${attempts} chars=${ok ? text.length : 0}`);
+  if (!ok) {
+    const fail = failureBody(run);
+    return json(res, failureStatus(run), {
+      ok: false,
+      text: '',
+      ms,
+      attempts,
+      model,
+      lastReason,
+      error: fail.error,
+    });
+  }
+  return json(res, 200, { ok: true, text, ms, attempts, model, lastReason: null });
 }
 
 const server = http.createServer(async (req, res) => {
@@ -1230,6 +1339,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST') {
       if (!authorized(req)) return json(res, 401, { error: { message: 'local token required' } });
       if (url.pathname === '/chat/completions' || url.pathname === '/v1/chat/completions') return await handleOpenAI(req, res);
+      if (url.pathname === '/selftest') return await handleSelftest(req, res);
       if (url.pathname === '/') return await handleNative(req, res);
     }
 
