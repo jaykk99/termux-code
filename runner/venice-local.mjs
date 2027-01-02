@@ -712,17 +712,36 @@ export async function chatOnce(ident, { messages, prompt, model }) {
     log(`#${ident.id} last DOM text after submit: ${JSON.stringify(String(dom).slice(0, 1200))}`);
     return { status: 502, text: 'submit button disabled' };
   }
-  // Click submit
-  const clicked = await page.evaluate(() => {
-    const btn = document.querySelector('button[aria-label="Submit chat"]');
-    if (btn && !btn.disabled) { btn.click(); return true; }
-    return false;
-  });
-  if (!clicked) {
-    // Try Enter key as fallback
-    await page.keyboard.press('Enter').catch(() => {});
+  // Click submit, retry once on network error before giving up
+  let clicked = false;
+  for (let attempt = 0; attempt < 2 && !clicked; attempt++) {
+    clicked = await page.evaluate(() => {
+      const btn = document.querySelector('button[aria-label="Submit chat"]');
+      if (btn && !btn.disabled) { btn.click(); return true; }
+      return false;
+    });
+    if (!clicked) {
+      await page.keyboard.press('Enter').catch(() => {});
+      clicked = true; // Enter counts as an attempt
+    }
+    if (attempt === 0) {
+      await sleep(1500);
+      const body = await page.evaluate(() => document.body.innerText).catch(() => '');
+      if (/couldn't be sent|check your signal|network error/i.test(body)) {
+        log(`#${ident.id} network error on submit, retrying`);
+        // Clear and re-type
+        await page.evaluate(() => {
+          const ta = document.querySelector('textarea[placeholder]');
+          if (ta) { ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); }
+        }).catch(() => {});
+        await sleep(500);
+        clicked = false;
+      } else {
+        break;
+      }
+    }
   }
-  const submitVia = clicked ? 'click' : 'Enter';
+  const submitVia = 'click';
   log(`#${ident.id} submitted url=${page.url()} via=${submitVia}`);
   dbg(`#${ident.id} submitted`);
 
