@@ -21,6 +21,7 @@ import {
   LOCAL_VENICE_RUNNER_URL,
   VENICE_GUEST_WORKER_URL,
 } from '../lib/venice-guest-endpoint.mjs';
+import { runWithIdentity } from '../runner/venice-local.mjs';
 import { complete } from '../lib/agent.mjs';
 
 function fakeReq(body) {
@@ -210,6 +211,26 @@ test('round46: startup can use a freshly started runner once its health reports 
   assert.equal(probes, 2);
   assert.equal(choice.kind, 'local runner');
   assert.equal(choice.url, LOCAL_VENICE_RUNNER_URL);
+});
+
+
+test('round46: guest quota and upstream 429 stop without rotating identities', async () => {
+  for (const message of ['daily guest quota reached', 'rate limit; too many requests']) {
+    const ident = { id: 7, uses: 2 };
+    const calls = { acquire: 0, release: 0, discard: 0 };
+    const pool = {
+      acquire: async () => { calls.acquire += 1; return ident; },
+      release: () => { calls.release += 1; },
+      discard: () => { calls.discard += 1; },
+      served: 0,
+    };
+    const run = await runWithIdentity(async () => ({ status: 429, text: message }), Date.now() + 5000, pool);
+    assert.equal(run.failed, true);
+    assert.equal(run.out.status, 429);
+    assert.equal(calls.acquire, 1, 'one identity attempt only');
+    assert.equal(calls.release, 1, 'return the existing browser to the pool');
+    assert.equal(calls.discard, 0, 'do not cycle to a fresh identity');
+  }
 });
 
 test('round46: failed local guest call never retries the remote Worker endpoint', async () => {
