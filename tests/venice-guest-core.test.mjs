@@ -154,6 +154,8 @@ test('browser acquisition 429 returns a retryable response instead of Worker 110
   assert.equal(body.rateLimited, true);
   assert.equal(body.pinned, true);
   assert.equal(body.retryAfterMs, 20_000);
+  assert.equal(body.preSubmit, true, 'browser launch 429 happens before sendPrompt');
+  assert.equal(body.guestReplySpent, false, 'pre-submit launch failure must not charge a guest reply');
   assert.match(body.error, /rate limit exceeded/i);
   assert.equal(body.rateLimitedUntil, 30_000);
   assert.equal(body.capped, undefined);
