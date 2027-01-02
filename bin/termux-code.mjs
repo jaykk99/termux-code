@@ -12,7 +12,7 @@ import { constants as fsConstants, promises as fs, existsSync, readFileSync, sta
 import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -15065,27 +15065,39 @@ async function main(workspaceOverride = null) {
   // only when /health says ok:true AND its browser is usable (and no failed
   // selftest is recorded); otherwise use the remote Worker URL. Never switch
   // endpoints after a failed call (that would be a second egress IP).
-  if (!process.env.VENICE_WORKER_URLS) {
+  if (!process.env.VENICE_GUEST_ENDPOINT) {
     try {
       const startRunner = async () => {
         const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
         const runner = path.join(root, 'runner', 'venice-local.mjs');
         if (!existsSync(runner)) return false;
-        // On Termux, make sure chromium and puppeteer are present.
-        if (process.platform === 'android' || process.env.PREFIX?.includes('com.termux')) {
-          const hasChromium = spawnSync('command', ['-v', 'chromium'], { stdio: 'ignore' }).status === 0;
-          if (!hasChromium) {
-            console.log(C.dim('  [venice] installing chromium...'));
-            spawnSync('pkg', ['install', '-y', 'chromium'], { stdio: 'inherit' });
-          }
-          const hasPuppeteer = existsSync(path.join(root, 'node_modules', 'puppeteer'));
-          if (!hasPuppeteer) {
-            console.log(C.dim('  [venice] installing puppeteer...'));
-            spawnSync('npm', ['i', 'puppeteer'], { cwd: root, stdio: 'inherit', env: { ...process.env, PUPPETEER_SKIP_DOWNLOAD: '1' } });
-          }
+
+        const isTermux = process.platform === 'android' || Boolean(process.env.PREFIX?.includes('com.termux'));
+        const findChromium = () => spawnSync('sh', ['-lc', 'command -v chromium || command -v chromium-browser || command -v google-chrome'], {
+          encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        let chromium = findChromium();
+        if (isTermux && (chromium.status !== 0 || !chromium.stdout?.trim())) {
+          console.log(C.dim('  [venice] installing Chromium...'));
+          const installed = spawnSync('pkg', ['install', '-y', 'chromium'], { stdio: 'inherit' });
+          if (installed.status !== 0) return false;
+          chromium = findChromium();
         }
-        const chromiumPath = spawnSync('command', ['-v', 'chromium'], { encoding: 'utf8' }).stdout?.trim() || '';
-        const child = spawnSync('node', [runner], {
+        const chromiumPath = chromium.status === 0 ? chromium.stdout.trim() : '';
+        if (!process.env.PUPPETEER_EXECUTABLE_PATH && !chromiumPath) return false;
+
+        const hasPuppeteer = existsSync(path.join(root, 'node_modules', 'puppeteer'));
+        if (!hasPuppeteer) {
+          console.log(C.dim('  [venice] installing Puppeteer...'));
+          const installed = spawnSync('npm', ['install', '--no-save', 'puppeteer'], {
+            cwd: root, stdio: 'inherit',
+            env: { ...process.env, PUPPETEER_SKIP_DOWNLOAD: '1' },
+          });
+          if (installed.status !== 0) return false;
+        }
+
+        const child = spawn(process.execPath, [runner], {
+          cwd: root,
           detached: true,
           stdio: 'ignore',
           env: {
@@ -15096,10 +15108,11 @@ async function main(workspaceOverride = null) {
             PUPPETEER_EXECUTABLE_PATH: chromiumPath || process.env.PUPPETEER_EXECUTABLE_PATH || '',
           },
         });
-        if (!child.pid) return false;
-        child.unref?.();
-        await new Promise((r) => setTimeout(r, 3000));
-        return true;
+        let spawnError = null;
+        child.once('error', (error) => { spawnError = error; });
+        child.unref();
+        await new Promise((resolve) => setTimeout(resolve, 750));
+        return !spawnError && child.pid != null && child.exitCode == null;
       };
       const veniceChoice = await configureVeniceGuestEndpoint({ env: process.env, startRunner });
       console.log('  ' + veniceChoice.line);

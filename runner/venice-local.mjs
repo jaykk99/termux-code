@@ -1,10 +1,8 @@
 #!/usr/bin/env node
 // runner/venice-local.mjs
 //
-// Local Venice runner. Anonymous guest flow, no API key. Rotates browser
-// identities so the guest cap rotates with them, and routes every upstream
-// call through the page so cookies, cf_clearance, TLS fingerprint and the
-// context proxy all apply.
+// Local Venice runner. Uses the browser's normal identity and session. Provider
+// guest quotas and rate limits are respected; no identity or proxy rotation.
 //
 //   pkg install chromium nodejs-lts
 //   export PUPPETEER_SKIP_DOWNLOAD=1 PUPPETEER_EXECUTABLE_PATH=$(command -v chromium)
@@ -16,9 +14,9 @@
 //
 // Knobs (all optional):
 //   HOST (default :: = dual-stack), PORT, VENICE_LOCAL_TOKEN,
-//   VENICE_POOL_SIZE, VENICE_MAX_WAIT_MS, VENICE_MAX_ROTATIONS,
+//   VENICE_MAX_WAIT_MS, VENICE_MAX_ROTATIONS,
 //   VENICE_REQUEST_TIMEOUT_MS, VENICE_REPLY_WAIT_MS,
-//   VENICE_IDENTITY_TTL_MS, VENICE_PROXIES, VENICE_DEBUG, VENICE_API_KEY
+//   VENICE_DEBUG, VENICE_API_KEY
 //
 // VENICE_API_KEY is optional; if set it is used as the bearer and discovery
 // is skipped. Traffic still goes through the browser.
@@ -43,13 +41,11 @@ const CFG = {
   host: process.env.HOST ?? '::',
   port: Number(process.env.PORT ?? 8787),
   token: process.env.VENICE_LOCAL_TOKEN ?? '',
-  pool: Number(process.env.VENICE_POOL_SIZE ?? (process.platform === 'android' ? 2 : 3)),
+  pool: 1,
   maxRotations: Number(process.env.VENICE_MAX_ROTATIONS ?? 3),
   maxWait: Number(process.env.VENICE_MAX_WAIT_MS ?? 300000),
   requestTimeoutMs: Number(process.env.VENICE_REQUEST_TIMEOUT_MS ?? 300000),
   replyWaitMs: REPLY_WAIT_MS,
-  recycleMs: Number(process.env.VENICE_IDENTITY_TTL_MS ?? 900000),
-  proxies: (process.env.VENICE_PROXIES ?? '').split(',').map((s) => s.trim()).filter(Boolean),
   base: 'https://venice.ai',
   apiPath: '/api/v1',
   key: process.env.VENICE_API_KEY ?? '',
@@ -88,11 +84,11 @@ function persist() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { try { writeFileSync(CFG.stateFile, JSON.stringify(state)); } catch {} }, 500);
 }
-const capLimit = () => 1000; // no hard cap — rotate freely
+const capLimit = () => 8;
 
 // only the daily/guest cap moves the learned ceiling; bursts never shrink it
 function noteHardCap(hitAt) {
-  // Hard caps disabled — just record the hit, don't lower any ceiling
+  // Record a provider cap; never obtain a fresh guest identity to bypass it.
   state.hits = (state.hits ?? 0) + 1;
   persist();
 }
@@ -127,7 +123,7 @@ const textOf = (x) => (x && typeof x === 'object' ? x.body ?? x.text ?? x.messag
 const statusOf = (x) => (x && typeof x === 'object' ? x.status ?? x.statusCode : null);
 const match = (res, x) => res.some((re) => re.test(textOf(x)));
 
-const isHardCap = (x) => false; // no hard caps — rotate freely
+const isHardCap = (x) => match(HARD_CAP, x);
 const isBurst = (x) => statusOf(x) === 429 && !match(HARD_CAP, x);
 const isAuth = (x) => statusOf(x) === 401 || match(AUTH, x);
 const isChallenge = (x) => match(CHALLENGE, x);
@@ -137,71 +133,11 @@ class CapExhausted extends Error {
   constructor(n) { super(`guest cap after ${n} rotations`); this.status = 429; }
 }
 
-// ─── fingerprint ─────────────────────────────────────────────────────────────
-const UA_DESKTOP = [
-  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-];
-const UA_ANDROID = [
-  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
-  'Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
-];
-const UA_POOL = process.platform === 'android' ? UA_ANDROID : UA_DESKTOP;
-const TZ_POOL = ['America/New_York', 'America/Chicago', 'Europe/Berlin', 'Europe/London', 'Asia/Tokyo', 'Australia/Sydney'];
-
-const fpScript = (seed, ua) => {
-  const ver = (ua.match(/Chrome\/(\d+)/) || [0, '131'])[1];
-  const mobile = /Android|Mobile/i.test(ua);
-  const plat = mobile ? 'Android' : 'Linux';
-  return `(() => {
-  let s = ${seed >>> 0};
-  const rnd = () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296;
-  const def = (o, k, g) => { try { Object.defineProperty(o, k, { get: g, configurable: true }); } catch {} };
-  const brands = [
-    { brand: 'Chromium', version: '${ver}' },
-    { brand: 'Google Chrome', version: '${ver}' },
-    { brand: 'Not_A Brand', version: '24' },
-  ];
-  def(Navigator.prototype, 'webdriver', () => false);
-  def(Navigator.prototype, 'hardwareConcurrency', () => [4, 8, 12][Math.floor(rnd() * 3)]);
-  def(Navigator.prototype, 'deviceMemory', () => [4, 8][Math.floor(rnd() * 2)]);
-  def(Navigator.prototype, 'languages', () => ['en-US', 'en']);
-  def(Navigator.prototype, 'userAgentData', () => ({
-    brands, mobile: ${mobile}, platform: '${plat}',
-    getHighEntropyValues: async () => ({
-      brands, mobile: ${mobile}, platform: '${plat}', platformVersion: '6.1.0',
-      architecture: 'x86', bitness: '64', model: '', uaFullVersion: '${ver}.0.0.0',
-      fullVersionList: brands,
-    }),
-    toJSON: () => ({ brands, mobile: ${mobile}, platform: '${plat}' }),
-  }));
-  def(Screen.prototype, 'colorDepth', () => 24);
-  const jitter = (v) => (v + Math.floor(rnd() * 5) - 2) & 255;
-  const orig = HTMLCanvasElement.prototype.toDataURL;
-  HTMLCanvasElement.prototype.toDataURL = function (...a) {
-    try {
-      const c = this.getContext('2d');
-      if (c && this.width && this.height) {
-        const d = c.getImageData(0, 0, Math.min(this.width, 4), Math.min(this.height, 4));
-        for (let i = 0; i < d.data.length; i += 4) d.data[i] = jitter(d.data[i]);
-        c.putImageData(d, 0, 0);
-      }
-    } catch {}
-    return orig.apply(this, a);
-  };
-  const gp = WebGLRenderingContext.prototype.getParameter;
-  WebGLRenderingContext.prototype.getParameter = function (p) {
-    if (p === 37445) return 'Intel Inc.';
-    if (p === 37446) return 'Intel Iris OpenGL Engine';
-    return gp.call(this, p);
-  };
-})();`;
-};
+// ─── browser session ─────────────────────────────────────────────────────────
+// Use the browser's ordinary platform identity; do not spoof fingerprints or rotate proxies.
 
 // ─── page transport ──────────────────────────────────────────────────────────
-// Everything upstream runs inside the page: same origin, cookies, cf_clearance,
-// proxy, TLS fingerprint. Nothing leaves from undici.
+// Upstream requests use the normal same-origin browser session and its cookies.
 
 const DRAIN_SRC = () => {
   const s = window.__vn;
@@ -461,22 +397,12 @@ class IdentityPool {
   async spawn() {
     if (this.live.size >= CFG.pool * 2) throw new Error('pool saturated');
     const browser = await this.launch();
-    const seed = crypto.randomBytes(4).readUInt32LE(0);
-    const proxy = CFG.proxies.length ? pick(CFG.proxies, this.seq) : null;
-
-    let ctx;
-    try { ctx = await browser.createBrowserContext(proxy ? { proxyServer: proxy } : {}); }
-    catch { ctx = await browser.createBrowserContext(); }
-
+    const ctx = await browser.createBrowserContext();
     const page = await ctx.newPage();
-    const ua = pick(UA_POOL, seed);
-    const ident = { id: ++this.seq, ctx, page, seed, uses: 0, busy: false, born: Date.now(), proxy, ua, auth: null, cookieNames: [] };
+    const ident = { id: ++this.seq, ctx, page, uses: 0, busy: false, auth: null, cookieNames: [] };
 
-    await page.evaluateOnNewDocument(fpScript(seed, ua));
-    await page.setUserAgent(ua);
-    await page.setViewport({ width: 1280 + (seed % 160), height: 800 + (seed % 120) });
+    await page.setViewport({ width: 1280, height: 800 });
     await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
-    try { await page.emulateTimezone(pick(TZ_POOL, seed)); } catch {}
 
     try {
       await page.goto('https://venice.ai/chat/classic', { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -492,7 +418,8 @@ class IdentityPool {
 
   async recyclePage(ident) { return recycleIdentityPage(ident); }
 
-  stale(ident) { return Date.now() - ident.born > CFG.recycleMs; }
+  // Keep one stable browser session; do not rotate anonymous identities on a timer.
+  stale() { return false; }
 
   async acquire(deadline) {
     const take = () => {
@@ -575,7 +502,7 @@ class IdentityPool {
       served: this.served,
       learnedCap: 'none',
       pool: CFG.pool,
-      proxies: CFG.proxies.length,
+      proxies: 0,
     };
   }
 
@@ -595,13 +522,8 @@ export async function recycleIdentityPage(ident) {
     throw new Error(`identity #${ident.id} has no browser context for page reuse`);
   }
   const page = await ident.ctx.newPage();
-  const seed = Number.isFinite(Number(ident.seed)) ? Number(ident.seed) : 1;
-  const ua = ident.ua || pick(UA_POOL, seed);
-  await page.evaluateOnNewDocument(fpScript(seed, ua));
-  await page.setUserAgent(ua);
-  await page.setViewport({ width: 1280 + (seed % 160), height: 800 + (seed % 120) });
+  await page.setViewport({ width: 1280, height: 800 });
   await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
-  try { await page.emulateTimezone(pick(TZ_POOL, seed)); } catch {}
   ident.page = page;
   try {
     await page.goto('https://venice.ai/chat/classic', { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -946,9 +868,9 @@ export async function runWithIdentity(fn, deadlineOverride, poolImpl = pool) {
       }
     } catch (err) {
       dbg(`#${ident.id} threw at ${ident.uses} uses: ${textOf(err).slice(0, 160)}`);
-      if (isHardCap(err)) noteHardCap(ident.uses + 1);
-      out = { status: 502, text: String(err?.message ?? err) };
-      outcome = 'fail';
+      const capped = isHardCap(err);
+      out = { status: capped ? 429 : 502, text: String(err?.message ?? err) };
+      outcome = capped ? 'cap' : 'fail';
     }
 
     const outStatus = Number(out?.status || 0);
@@ -962,23 +884,26 @@ export async function runWithIdentity(fn, deadlineOverride, poolImpl = pool) {
     const isLast = attempts >= maxAttempts || Date.now() > deadline;
 
     switch (outcome) {
-      case 'cap':
-        // Real guest cap — lower the learned ceiling and rotate to a fresh identity
+      case 'cap': {
+        // A daily/guest cap applies to the service, not this browser.
+        // Stop here; never rotate identities or proxies to get around it.
         noteHardCap(ident.uses + 1);
-        poolImpl.discard(ident);
+        poolImpl.release(ident);
         lastIdent = null;
-        break;
-      case 'burst':
+        lastOut = { status: 429, text: outText || 'Venice guest quota reached; wait for the provider reset or use an authorized API key.' };
+        lastReason = lastOut.text;
+        return { out: lastOut, ident: null, attempts, failed: true, lastReason };
+      }
+      case 'burst': {
+        // Treat upstream 429 as a real cooldown signal. Do not rotate browser
+        // identities or IPs; return the rate-limit response to the caller.
         noteBurst();
-        if ((ident.bursts = (ident.bursts ?? 0) + 1) <= CFG.maxBurst) {
-          if (!isLast) await sleep(CFG.burstBackoff * ident.bursts);
-          poolImpl.release(ident);
-        } else {
-          ident.bursts = 0;
-          poolImpl.discard(ident);
-        }
+        poolImpl.release(ident);
         lastIdent = null;
-        break;
+        lastOut = { status: 429, text: outText || 'Venice upstream rate limit; retry after the provider cooldown.' };
+        lastReason = lastOut.text;
+        return { out: lastOut, ident: null, attempts, failed: true, lastReason };
+      }
       case 'model':
         if ((ident.modelTries = (ident.modelTries ?? 0) + 1) <= CFG.maxModelTries) {
           poolImpl.release(ident);
@@ -1012,10 +937,11 @@ export async function runWithIdentity(fn, deadlineOverride, poolImpl = pool) {
         }
         break;
       default:
-        // Challenge/auth/other: rotate to a fresh identity.
-        if (isLast) poolImpl.release(ident);
-        else poolImpl.discard(ident);
+        // Challenge/auth failures are not solved by cycling anonymous identities.
+        // Stop and surface the provider response for a legitimate recovery path.
+        poolImpl.release(ident);
         lastIdent = null;
+        return { out: lastOut, ident: null, attempts, failed: true, lastReason };
     }
   }
 }
@@ -1056,7 +982,9 @@ function readBody(req) {
 const toPrompt = (messages = []) =>
   messages
     .map((m) => (m.role === 'system' ? `System: ${m.content}` : m.role === 'assistant' ? `Assistant: ${m.content}` : m.content))
-    .join('\n\n');
+    .join('
+
+');
 
 function sseText(chunk) {
   if (!chunk) return '';
@@ -1171,12 +1099,18 @@ export async function handleNative(req, res, deps = {}) {
 
   startSse(res);
   const how = await streamBody(res, run.ident, run.out.first, (t) => {
-    if (t) res.write(`data: ${JSON.stringify({ text: t })}\n\n`);
+    if (t) res.write(`data: ${JSON.stringify({ text: t })}
+
+`);
   }, responseDeadline);
   if (how === 'done') { poolRef.release(run.ident); }
   else if (how === 'aborted') { poolRef.discard(run.ident); return; }
-  else { poolRef.discard(run.ident); res.write(`data: ${JSON.stringify({ error: how })}\n\n`); }
-  res.write('data: [DONE]\n\n');
+  else { poolRef.discard(run.ident); res.write(`data: ${JSON.stringify({ error: how })}
+
+`); }
+  res.write('data: [DONE]
+
+');
   res.end();
 }
 
@@ -1231,14 +1165,20 @@ export async function handleOpenAI(req, res, deps = {}) {
   startSse(res);
   const id = `chatcmpl-${crypto.randomBytes(8).toString('hex')}`;
   const frame = (delta, extra = {}) =>
-    res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, delta, ...extra }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, delta, ...extra }] })}
+
+`);
 
   frame({ role: 'assistant', content: '' });
   const how = await streamBody(res, run.ident, run.out.first, (t) => { if (t) frame({ content: t }); }, responseDeadline);
   if (how === 'done') poolRef.release(run.ident);
   else if (how === 'aborted') { poolRef.discard(run.ident); return; }
-  else { poolRef.discard(run.ident); res.write(`data: ${JSON.stringify({ error: { message: how } })}\n\n`); }
-  res.write('data: [DONE]\n\n');
+  else { poolRef.discard(run.ident); res.write(`data: ${JSON.stringify({ error: { message: how } })}
+
+`); }
+  res.write('data: [DONE]
+
+');
   res.end();
 }
 
@@ -1345,8 +1285,12 @@ const server = http.createServer(async (req, res) => {
       if (!res.headersSent) {
         json(res, 504, { error: { message: 'request timeout', type: 'timeout', attempts: 0, lastReason: 'request deadline passed' } });
       } else if (String(res.getHeader?.('content-type') || '').includes('text/event-stream')) {
-        res.write(`data: ${JSON.stringify({ error: { message: 'request timeout', type: 'timeout' } })}\n\n`);
-        res.write('data: [DONE]\n\n');
+        res.write(`data: ${JSON.stringify({ error: { message: 'request timeout', type: 'timeout' } })}
+
+`);
+        res.write('data: [DONE]
+
+');
         res.end();
       } else {
         res.end();
@@ -1372,7 +1316,7 @@ const server = http.createServer(async (req, res) => {
       if (probeRun.ident) pool.release(probeRun.ident);
       return json(res, 200, {
         chromium: process.env.PUPPETEER_EXECUTABLE_PATH || 'bundled',
-        proxyPool: CFG.proxies.length,
+        proxyPool: 0,
         listener: `${CFG.host}:${CFG.port}`,
         probe: probeRun.out,
         stats: pool.stats(),
@@ -1396,7 +1340,7 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     clearTimeout(guard);
     if (res.headersSent) { try { res.end(); } catch {} return; }
-    // CapExhausted disabled — no hard caps
+    // Return provider errors as structured HTTP responses.
     return json(res, 502, { error: { message: String(err?.message ?? err) } });
   }
 });
@@ -1417,7 +1361,7 @@ if (isMain) {
   // Warm the pool and refresh models in the background.
   server.listen(CFG.port, CFG.host, () => {
     const shown = CFG.host === '::' ? 'localhost (dual-stack)' : CFG.host;
-    log(`venice-local on http://${shown}:${CFG.port} - pool ${CFG.pool}, no hard cap, ${CFG.key ? 'key mode' : 'guest mode'}`);
+    log(`venice-local on http://${shown}:${CFG.port} - pool ${CFG.pool}, provider quotas respected, ${CFG.key ? 'key mode' : 'guest mode'}`);
     log(`models: ${modelCache.ids.slice(0, 4).join(', ') || 'fallback list'} (${modelCache.ids.length || FALLBACK_MODELS.length})`);
     if (CFG.host !== '127.0.0.1' && CFG.host !== '::1' && !CFG.token) {
       log('exposed beyond loopback with no VENICE_LOCAL_TOKEN - anyone on the network can spend your quota');
