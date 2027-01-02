@@ -423,26 +423,32 @@ class IdentityPool {
     this.rotations = 0;
     this.served = 0;
     this.closed = false;
+    this.launchPromise = null;
   }
 
   async launch() {
     if (this.browser) return this.browser;
-    const { default: puppeteer } = await import('puppeteer');
-    this.browser = await puppeteer.launch({
-      headless: true,
-      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-blink-features=AutomationControlled',
-      ],
-    });
-    this.browser.on('disconnected', () => {
-      this.browser = null;
-      if (!this.closed) setTimeout(() => this.refill(), 1000);
-    });
-    return this.browser;
+    if (this.launchPromise) return this.launchPromise;
+    this.launchPromise = (async () => {
+      const { default: puppeteer } = await import('puppeteer');
+      const browser = await puppeteer.launch({
+        headless: true,
+        executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
+        args: [
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-blink-features=AutomationControlled',
+        ],
+      });
+      this.browser = browser;
+      browser.on('disconnected', () => {
+        this.browser = null;
+        if (!this.closed) setTimeout(() => this.refill(), 1000);
+      });
+      return browser;
+    })().finally(() => { this.launchPromise = null; });
+    return this.launchPromise;
   }
 
   async start() {
@@ -1236,6 +1242,54 @@ export async function handleOpenAI(req, res, deps = {}) {
   res.end();
 }
 
+// Last real selftest verdict: null = unknown, true = ok, false = failed.
+// /health reports the browser as ok only when the last selftest passed or a
+// real browser launch check succeeds.
+let lastSelftestOutcome = null;
+let lastBrowserCheck = 'unavailable';
+
+export function resetRunnerHealthState() {
+  lastSelftestOutcome = null;
+  lastBrowserCheck = 'unavailable';
+}
+
+export function runnerSelftestState() {
+  return lastSelftestOutcome === null ? null : lastSelftestOutcome ? 'ok' : 'failed';
+}
+
+export async function resolveRunnerBrowserState(deps = {}) {
+  const selftest = deps.lastSelftest !== undefined ? deps.lastSelftest : lastSelftestOutcome;
+  if (selftest === false) return 'unavailable';
+  if (selftest === true) return 'ok';
+  if (deps.browser === 'ok' || deps.browser === 'unavailable') return deps.browser;
+  const check = typeof deps.checkBrowser === 'function'
+    ? deps.checkBrowser
+    : async () => Boolean(await (deps.pool ?? pool).launch());
+  try {
+    lastBrowserCheck = (await check()) ? 'ok' : 'unavailable';
+  } catch {
+    lastBrowserCheck = 'unavailable';
+  }
+  return lastBrowserCheck;
+}
+
+export async function handleHealth(req, res, deps = {}) {
+  const ids = modelCache.ids.length ? modelCache.ids : FALLBACK_MODELS;
+  const browser = await resolveRunnerBrowserState(deps);
+  return json(res, 200, {
+    ok: true,
+    service: 'venice-local',
+    browser,
+    lastSelftest: deps.lastSelftest !== undefined
+      ? (deps.lastSelftest === null || deps.lastSelftest === undefined ? null : deps.lastSelftest ? 'ok' : 'failed')
+      : runnerSelftestState(),
+    guest: !CFG.key,
+    auth: CFG.token ? 'token' : 'open',
+    models: ids,
+    stats: (deps.pool ?? pool).stats(),
+  });
+}
+
 export async function handleSelftest(req, res, deps = {}) {
   const runWith = deps.runWithIdentity ?? runWithIdentity;
   const poolRef = deps.pool ?? pool;
@@ -1262,6 +1316,8 @@ export async function handleSelftest(req, res, deps = {}) {
   const ok = !run.failed && run.out?.status === 200 && text.length > 0;
   const ms = Date.now() - started;
   const lastReason = ok ? null : (run.lastReason || text || 'no reply');
+  lastSelftestOutcome = ok;
+  lastBrowserCheck = ok ? 'ok' : 'unavailable';
   log(`selftest ok=${ok} ms=${ms} attempts=${attempts} chars=${ok ? text.length : 0}`);
   if (!ok) {
     const fail = failureBody(run);
@@ -1301,15 +1357,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/health')) {
-      const ids = modelCache.ids.length ? modelCache.ids : FALLBACK_MODELS;
-      return json(res, 200, {
-        ok: true,
-        service: 'venice-local',
-        guest: !CFG.key,
-        auth: CFG.token ? 'token' : 'open',
-        models: ids,
-        stats: pool.stats(),
-      });
+      return await handleHealth(req, res);
     }
 
     if (req.method === 'GET' && url.pathname === '/stats') return json(res, 200, pool.stats());

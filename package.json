@@ -547,6 +547,7 @@
     "tests/round42-venice-extract-2027-01-01.test.mjs",
     "tests/round43-venice-deadline-2027-01-01.test.mjs",
     "tests/round44-venice-selftest-client-2027-01-01.test.mjs",
-    "tests/round45-venice-guest-2027-01-02.test.mjs"
+    "tests/round45-venice-guest-2027-01-02.test.mjs",
+    "tests/round46-venice-endpoint-2027-01-03.test.mjs"
   ]
 }

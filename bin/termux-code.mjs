@@ -28,6 +28,7 @@ import { isGatewayTool, executeGatewayTool } from '../lib/gateway-tools.mjs';
 import { complete, appendToolResult, applyTextProtocol, isStalledPreamble, normalizeToolCall, stripThinking, compactBigPromptMessages, compactBigPromptSystem, isBigPromptIngested, SYSTEM_PROMPT, sendToErrorInbox, pinnedHordeCallBudgetMs, stepBudgetCapMs, prewarmVeniceGuest } from '../lib/agent.mjs';
 import { listModels, directModels, capabilities, catalogueModels, modelSettingsFor, getVeniceGuestBuildStatus, isGuestModel, collectServedIdentities, uncensoredOnlyRoutes } from '../lib/models.mjs';
 import { veniceWorkerDeployLine } from '../lib/venice-guest.mjs';
+import { configureVeniceGuestEndpoint, isLocalVeniceUrl } from '../lib/venice-guest-endpoint.mjs';
 import { catalogueTtlMs, isCatalogueStale, mergeCatalogueRefresh } from '../lib/catalogue-refresh.mjs';
 import { FailureTracker, rememberQuotaBackoff, completeWithFailover, buildFailoverPlan, FailoverError, isRetryableFailover, retryChainWalk, chainFailureLines, isHordeIpBlockOnly, gatewayFallbackReason, gatewayRetryDelayMs, isUnusableReply, isUncensoredModel, isQuotaError, oneLine, renderError, EMPTY_REPLY_NUDGE, protocolCorrection } from '../lib/failover.mjs';
 import { addReservedTrialRoutes, runRoutePrecheck, routePrecheckLines, routeFailureText, ROUTE_GATE_TIMEOUT_MS, ROUTE_GATE_MAX_TOKENS, ROUTE_GATE_PROMPT } from '../lib/route-precheck.mjs';
@@ -15060,50 +15061,55 @@ async function main(workspaceOverride = null) {
   } else {
     if (args.verbose || !(args.print || args.headless || args.quiet || args.json)) console.log(C.dim(`  proxy: OFF, not configured. Setup: ${PROXY_SETUP_LINE}\n`));
   }
-  // Auto-start everything for the local Venice runner in this same session.
-  // User just runs termux-code — chromium, puppeteer, and the runner come up.
+  // Choose one Venice guest endpoint for this session. Use the local runner
+  // only when /health says ok:true AND its browser is usable (and no failed
+  // selftest is recorded); otherwise use the remote Worker URL. Never switch
+  // endpoints after a failed call (that would be a second egress IP).
   if (!process.env.VENICE_WORKER_URLS) {
-    const localUrl = 'http://127.0.0.1:8787';
     try {
-      const probe = await fetch(localUrl + '/health', { signal: AbortSignal.timeout(1500) }).catch(() => null);
-      if (!probe || !probe.ok) {
+      const startRunner = async () => {
         const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
         const runner = path.join(root, 'runner', 'venice-local.mjs');
-        if (existsSync(runner)) {
-          // On Termux, make sure chromium and puppeteer are present.
-          if (process.platform === 'android' || process.env.PREFIX?.includes('com.termux')) {
-            const hasChromium = spawnSync('command', ['-v', 'chromium'], { stdio: 'ignore' }).status === 0;
-            if (!hasChromium) {
-              console.log(C.dim('  [venice] installing chromium...'));
-              spawnSync('pkg', ['install', '-y', 'chromium'], { stdio: 'inherit' });
-            }
-            const hasPuppeteer = existsSync(path.join(root, 'node_modules', 'puppeteer'));
-            if (!hasPuppeteer) {
-              console.log(C.dim('  [venice] installing puppeteer...'));
-              spawnSync('npm', ['i', 'puppeteer'], { cwd: root, stdio: 'inherit', env: { ...process.env, PUPPETEER_SKIP_DOWNLOAD: '1' } });
-            }
+        if (!existsSync(runner)) return false;
+        // On Termux, make sure chromium and puppeteer are present.
+        if (process.platform === 'android' || process.env.PREFIX?.includes('com.termux')) {
+          const hasChromium = spawnSync('command', ['-v', 'chromium'], { stdio: 'ignore' }).status === 0;
+          if (!hasChromium) {
+            console.log(C.dim('  [venice] installing chromium...'));
+            spawnSync('pkg', ['install', '-y', 'chromium'], { stdio: 'inherit' });
           }
-          const chromiumPath = spawnSync('command', ['-v', 'chromium'], { encoding: 'utf8' }).stdout?.trim() || '';
-          const child = spawnSync('node', [runner], {
-            detached: true,
-            stdio: 'ignore',
-            env: {
-              ...process.env,
-              HOST: '127.0.0.1',
-              PORT: '8787',
-              PUPPETEER_SKIP_DOWNLOAD: '1',
-              PUPPETEER_EXECUTABLE_PATH: chromiumPath || process.env.PUPPETEER_EXECUTABLE_PATH || '',
-            },
-          });
-          if (child.pid) {
-            child.unref?.();
-            await new Promise(r => setTimeout(r, 3000));
+          const hasPuppeteer = existsSync(path.join(root, 'node_modules', 'puppeteer'));
+          if (!hasPuppeteer) {
+            console.log(C.dim('  [venice] installing puppeteer...'));
+            spawnSync('npm', ['i', 'puppeteer'], { cwd: root, stdio: 'inherit', env: { ...process.env, PUPPETEER_SKIP_DOWNLOAD: '1' } });
           }
         }
-      }
-      process.env.VENICE_WORKER_URLS = localUrl;
-      console.log(C.dim('  [venice] local runner on ' + localUrl));
-    } catch { /* best effort — fall back to remote */ }
+        const chromiumPath = spawnSync('command', ['-v', 'chromium'], { encoding: 'utf8' }).stdout?.trim() || '';
+        const child = spawnSync('node', [runner], {
+          detached: true,
+          stdio: 'ignore',
+          env: {
+            ...process.env,
+            HOST: '127.0.0.1',
+            PORT: '8787',
+            PUPPETEER_SKIP_DOWNLOAD: '1',
+            PUPPETEER_EXECUTABLE_PATH: chromiumPath || process.env.PUPPETEER_EXECUTABLE_PATH || '',
+          },
+        });
+        if (!child.pid) return false;
+        child.unref?.();
+        await new Promise((r) => setTimeout(r, 3000));
+        return true;
+      };
+      const veniceChoice = await configureVeniceGuestEndpoint({ env: process.env, startRunner });
+      console.log('  ' + veniceChoice.line);
+    } catch { /* best effort — keep the remote Worker URL */ }
+  } else {
+    const first = String(process.env.VENICE_WORKER_URLS).split(/[\s,]+/).filter(Boolean)[0] || '';
+    if (first) {
+      const kind = isLocalVeniceUrl(first) ? 'local runner' : 'worker';
+      console.log(`  venice guest: using ${kind} at ${first} (VENICE_WORKER_URLS set)`);
+    }
   }
 
   // Worktree mode is opt-in and runs before project config or MCP startup:
