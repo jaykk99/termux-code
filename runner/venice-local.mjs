@@ -16,7 +16,7 @@
 //   HOST (default :: = dual-stack), PORT, VENICE_LOCAL_TOKEN,
 //   VENICE_MAX_WAIT_MS, VENICE_MAX_ROTATIONS,
 //   VENICE_REQUEST_TIMEOUT_MS, VENICE_REPLY_WAIT_MS,
-//   VENICE_IDENTITY_TTL_MS, VENICE_DEBUG, VENICE_API_KEY
+//   VENICE_DEBUG, VENICE_API_KEY
 //
 // VENICE_API_KEY is optional; if set it is used as the bearer and discovery
 // is skipped. Traffic still goes through the browser.
@@ -46,7 +46,6 @@ const CFG = {
   maxWait: Number(process.env.VENICE_MAX_WAIT_MS ?? 300000),
   requestTimeoutMs: Number(process.env.VENICE_REQUEST_TIMEOUT_MS ?? 300000),
   replyWaitMs: REPLY_WAIT_MS,
-  recycleMs: Number(process.env.VENICE_IDENTITY_TTL_MS ?? 900000),
   base: 'https://venice.ai',
   apiPath: '/api/v1',
   key: process.env.VENICE_API_KEY ?? '',
@@ -400,7 +399,7 @@ class IdentityPool {
     const browser = await this.launch();
     const ctx = await browser.createBrowserContext();
     const page = await ctx.newPage();
-    const ident = { id: ++this.seq, ctx, page, uses: 0, busy: false, born: Date.now(), auth: null, cookieNames: [] };
+    const ident = { id: ++this.seq, ctx, page, uses: 0, busy: false, auth: null, cookieNames: [] };
 
     await page.setViewport({ width: 1280, height: 800 });
     await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
@@ -419,7 +418,8 @@ class IdentityPool {
 
   async recyclePage(ident) { return recycleIdentityPage(ident); }
 
-  stale(ident) { return Date.now() - ident.born > CFG.recycleMs; }
+  // Keep one stable browser session; do not rotate anonymous identities on a timer.
+  stale() { return false; }
 
   async acquire(deadline) {
     const take = () => {
