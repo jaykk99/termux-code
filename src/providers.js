@@ -11,8 +11,12 @@ import {
   VENICE_DEEPSEEK_LOGIN_ONLY_MESSAGE,
   isVeniceDeepSeekLoginOnly,
 } from '../lib/venice-guest.mjs';
+import {
+  VENICE_GUEST_DEFAULT_MODEL,
+  canonicalVeniceGuestModelId,
+} from '../lib/venice-guest-models.mjs';
 
-export const TARGET_UNCENSORED_MODEL = 'olafangensan-glm-4.7-flash-heretic';
+export const TARGET_UNCENSORED_MODEL = VENICE_GUEST_DEFAULT_MODEL;
 export const MAX_POOL_SLOTS = 12;
 const DEFAULT_VENICE_BASE = 'https://api.venice.ai/api/v1';
 const DEFAULT_LATENCY_MS = 1000;
@@ -70,10 +74,7 @@ function persist() {
 
 export function normalizeModelId(id) {
   if (!id) return '';
-  return String(id)
-    .trim()
-    .toLowerCase()
-    .replace('deepseek-v4.1-flash-uncensored', 'deepseek-v4-1-flash-uncensored');
+  return canonicalVeniceGuestModelId(id);
 }
 
 /** Guest worker pool: up to MAX_POOL_SLOTS worker URLs, one endpoint, no keys. */

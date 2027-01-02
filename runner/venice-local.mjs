@@ -28,6 +28,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { VENICE_GUEST_MODEL_DEFS } from '../lib/venice-guest-models.mjs';
 import {
   apiCompletionWithRetry,
   describeFailure,
@@ -617,12 +618,13 @@ const pool = new IdentityPool();
 // ─── venice calls ────────────────────────────────────────────────────────────
 const OUTERFACE_URL = 'https://outerface.venice.ai/api/inference/model_router_v3';
 const chatApiUrl = () => `${CFG.base}${CFG.apiPath}/chat/completions`;
+const VENICE_GUEST_ID = Object.fromEntries(VENICE_GUEST_MODEL_DEFS.map((d) => [d.family, d.id]));
 
 export async function chatOnce(ident, { messages, prompt, model, replyWaitMs }) {
   // Prefer a direct API call from the page context (has cookies, no CORS).
   // Fall back to the UI path only if the API call fails.
   const payload = {
-    model: model || 'deepseek-v4-1-flash-uncensored',
+    model: model || VENICE_GUEST_ID.deepseek,
     messages: messages && messages.length ? messages : [{ role: 'user', content: prompt || '' }],
     stream: false,
   };
@@ -828,10 +830,10 @@ export async function complete(ident, req) {
 
 // ─── models ──────────────────────────────────────────────────────────────────
 const FALLBACK_MODELS = [
-  'deepseek-v4-1-flash-uncensored',
-  'venice-uncensored-1-2',
+  VENICE_GUEST_ID.deepseek,
+  VENICE_GUEST_ID.venice,
   'glm-5-3-flash-uncensored',
-  'olafangensan-glm-4.7-flash-heretic',
+  VENICE_GUEST_ID.glm,
   'deepseek-v4-1-flash',
   'qwen3-8-max',
 ];

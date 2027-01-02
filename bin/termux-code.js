@@ -11,6 +11,7 @@ import { runAgentTurn } from '../src/agent.js';
 import { formatComposioStatus, listOpenPullRequests, mergePullRequest } from '../src/composio.js';
 import { gitStatus, gitDiff, gitLog, gitBranches } from '../src/git.js';
 import { buildRepoMap } from '../src/repomap.js';
+import { VENICE_GUEST_DEFAULT_MODEL } from '../lib/venice-guest-models.mjs';
 
 function formatStats() {
   const rows = getProviderStats();
@@ -82,7 +83,7 @@ function helpText() {
     '',
     'Options:',
     '  --free-only           Restrict inference to keyless/free-tier routes',
-    '  --model <id>          Model id (e.g. deepseek-v4-1-flash-uncensored)',
+    `  --model <id>          Model id (e.g. ${VENICE_GUEST_DEFAULT_MODEL})`,
     '  -p, --prompt <text>   Run one prompt and exit',
     '  --models              Show configured providers and exit',
     '  --doctor              Run environment & provider diagnostics and exit',
