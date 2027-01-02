@@ -1,1 +1,16 @@
-{"dependencies":{"@cloudflare/puppeteer":"^2.0.1"},"description":"Venice guest: DeepSeek V4.1 Flash Uncensored and GLM 4.7 Flash Heretic via Cloudflare Browser Rendering.","main":"src/index.js","name":"venice-guest","private":true,"scripts":{"deploy":"wrangler deploy","dev":"wrangler dev"},"version":"0.2.0"}
+{
+  "name": "venice-guest",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Venice guest endpoint with Cloudflare Worker proxy and optional self-hosted Chromium runner.",
+  "main": "src/index.js",
+  "dependencies": {
+    "@cloudflare/puppeteer": "^2.0.1",
+    "puppeteer-core": "^24.15.0"
+  },
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "runner": "node runner.mjs"
+  }
+}
