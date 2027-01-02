@@ -1015,10 +1015,11 @@ export async function runWithIdentity(fn, deadlineOverride, poolImpl = pool) {
         }
         break;
       default:
-        // Challenge/auth/other: rotate to a fresh identity.
-        if (isLast) poolImpl.release(ident);
-        else poolImpl.discard(ident);
+        // Challenge/auth failures are not solved by cycling anonymous identities.
+        // Stop and surface the provider response for a legitimate recovery path.
+        poolImpl.release(ident);
         lastIdent = null;
+        return { out: lastOut, ident: null, attempts, failed: true, lastReason };
     }
   }
 }
