@@ -867,9 +867,9 @@ export async function runWithIdentity(fn, deadlineOverride, poolImpl = pool) {
       }
     } catch (err) {
       dbg(`#${ident.id} threw at ${ident.uses} uses: ${textOf(err).slice(0, 160)}`);
-      if (isHardCap(err)) noteHardCap(ident.uses + 1);
-      out = { status: 502, text: String(err?.message ?? err) };
-      outcome = 'fail';
+      const capped = isHardCap(err);
+      out = { status: capped ? 429 : 502, text: String(err?.message ?? err) };
+      outcome = capped ? 'cap' : 'fail';
     }
 
     const outStatus = Number(out?.status || 0);
