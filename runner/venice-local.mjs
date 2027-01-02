@@ -647,12 +647,13 @@ export async function chatOnce(ident, { messages, prompt, model, replyWaitMs }) 
     await page.goto('https://venice.ai/chat/classic', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
     await sleep(2000);
   }
-  // Wait for the composer
-  const hasBox = await page.waitForSelector('textarea[placeholder]', { timeout: 10000 }).catch(() => null);
+  // Wait for the composer. Current Venice renders a ProseMirror/TipTap
+  // contenteditable editor; older pages used a textarea. Accept either.
+  const hasBox = await page.waitForSelector('textarea[placeholder], [contenteditable=true], .ProseMirror, textarea', { timeout: 15000 }).catch(() => null);
   if (!hasBox) {
     const dom = await page.evaluate(() => document.body ? document.body.innerText : '').catch(() => '');
-    log(`#${ident.id} ${describeFailure({ label: 'UI composer lookup', url: page.url(), status: 502, body: dom, note: 'textarea[placeholder] not found' })}`);
-    log(`#${ident.id} last DOM text after submit: ${JSON.stringify(String(dom).slice(0, 1200))}`);
+    log('#' + ident.id + ' ' + describeFailure({ label: 'UI composer lookup', url: page.url(), status: 502, body: dom, note: 'no textarea or contenteditable composer found' }));
+    log('#' + ident.id + ' last DOM text after submit: ' + JSON.stringify(String(dom).slice(0, 1200)));
     return { status: 502, text: 'composer not found' };
   }
   // Record the page's own fetch responses after submit so a conversation
@@ -675,63 +676,108 @@ export async function chatOnce(ident, { messages, prompt, model, replyWaitMs }) 
     }
   }).catch(() => {});
 
-  // Try native setter first, then page.type if button stays disabled
-  let enabled = false;
-  await page.evaluate((t) => {
-    const ta = document.querySelector('textarea[placeholder]');
-    if (!ta) return;
-    const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
-    proto.set.call(ta, t);
-    ta.dispatchEvent(new Event('input', { bubbles: true }));
-    ta.dispatchEvent(new Event('change', { bubbles: true }));
-  }, text);
+  // Composer input: current Venice uses a ProseMirror/TipTap contenteditable
+  // (React state only follows real input events), older builds use a textarea.
+  // Type with the keyboard first, verify the text landed, then fall back to the
+  // native value setter / execCommand insertText.
+  const COMPOSER_SEL = 'textarea[placeholder], [contenteditable=true], .ProseMirror, textarea';
+  const readComposer = async () => String(await page.evaluate(() => {
+    const el = document.querySelector('textarea[placeholder], [contenteditable=true], .ProseMirror, textarea');
+    if (!el) return '';
+    return 'value' in el ? el.value : (el.innerText || el.textContent || '');
+  }).catch(() => '') || '');
+  const fillComposer = async (t) => {
+    const focused = await page.evaluate(() => {
+      const el = document.querySelector('textarea[placeholder], [contenteditable=true], .ProseMirror, textarea');
+      if (!el) return false;
+      el.focus();
+      if ('value' in el) el.value = '';
+      else {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      return true;
+    }).catch(() => false);
+    if (focused) {
+      try { await page.type(COMPOSER_SEL, t); }
+      catch {
+        try { await page.keyboard.type(t); }
+        catch { await page.keyboard.insertText(t).catch(() => {}); }
+      }
+    }
+    const want = t.slice(0, 40);
+    if ((await readComposer()).includes(want)) return true;
+    return await page.evaluate((text) => {
+      const el = document.querySelector('textarea[placeholder], [contenteditable=true], .ProseMirror, textarea');
+      if (!el) return false;
+      el.focus();
+      if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+        const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (typeof proto.set === 'function') proto.set.call(el, text);
+        else if (desc && desc.set) desc.set.call(el, text);
+        else el.value = text;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return el.value.includes(text.slice(0, 40));
+      }
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      let inserted = false;
+      try { inserted = document.execCommand('insertText', false, text); } catch { inserted = false; }
+      if (!inserted) {
+        el.textContent = text;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return (el.innerText || el.textContent || '').includes(text.slice(0, 40));
+    }, text).catch(() => false);
+  };
+  await fillComposer(text);
   await sleep(400);
-  enabled = await page.evaluate(() => {
-    const btn = document.querySelector('button[aria-label="Submit chat"]');
-    return btn && !btn.disabled;
-  });
-  if (!enabled) {
-    dbg(`#${ident.id} native setter failed, trying page.type`);
-    await page.click('textarea[placeholder]').catch(() => {});
-    await page.evaluate(() => {
-      const ta = document.querySelector('textarea[placeholder]');
-      if (ta) { ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); }
-    }).catch(() => {});
-    await page.type('textarea[placeholder]', text, { delay: 8 }).catch(() => {});
-    await sleep(400);
+  let enabled = false;
+  for (let i = 0; i < 12 && !enabled; i++) {
     enabled = await page.evaluate(() => {
-      const btn = document.querySelector('button[aria-label="Submit chat"]');
+      const btn = document.querySelector('button[aria-label="Submit chat"], button[aria-label*="Send" i], button[type="submit"]');
       return btn && !btn.disabled;
-    });
+    }).catch(() => false);
+    if (!enabled) await sleep(250);
+  }
+  if (!enabled && (await readComposer()).includes(text.slice(0, 40))) {
+    // Unlabelled/icon-only submit control: the prompt is in the box, Enter sends.
+    dbg('#' + ident.id + ' submit button not found, relying on Enter');
+    enabled = true;
   }
   if (!enabled) {
     const dom = await page.evaluate(() => document.body ? document.body.innerText : '').catch(() => '');
-    log(`#${ident.id} ${describeFailure({ label: 'UI submit (submit button disabled)', url: page.url(), status: 502, body: dom })}`);
-    log(`#${ident.id} last DOM text after submit: ${JSON.stringify(String(dom).slice(0, 1200))}`);
-    return { status: 502, text: 'submit button disabled' };
+    log('#' + ident.id + ' ' + describeFailure({ label: 'UI submit (composer not filled)', url: page.url(), status: 502, body: dom }));
+    log('#' + ident.id + ' last DOM text after submit: ' + JSON.stringify(String(dom).slice(0, 1200)));
+    return { status: 502, text: 'composer not filled' };
   }
   // Click submit, retry once on network error before giving up
   let clicked = false;
   for (let attempt = 0; attempt < 2 && !clicked; attempt++) {
     clicked = await page.evaluate(() => {
-      const btn = document.querySelector('button[aria-label="Submit chat"]');
+      const btn = document.querySelector('button[aria-label="Submit chat"], button[aria-label*="Send" i], button[type="submit"]');
       if (btn && !btn.disabled) { btn.click(); return true; }
       return false;
-    });
+    }).catch(() => false);
     if (!clicked) {
       await page.keyboard.press('Enter').catch(() => {});
       clicked = true; // Enter counts as an attempt
     }
     if (attempt === 0) {
       await sleep(1500);
-      const body = await page.evaluate(() => document.body.innerText).catch(() => '');
+      const body = String(await page.evaluate(() => document.body ? document.body.innerText : '').catch(() => '') || '');
       if (/couldn't be sent|check your signal|network error/i.test(body)) {
-        log(`#${ident.id} network error on submit, retrying`);
+        log('#' + ident.id + ' network error on submit, retrying');
         // Clear and re-type
-        await page.evaluate(() => {
-          const ta = document.querySelector('textarea[placeholder]');
-          if (ta) { ta.value = ''; ta.dispatchEvent(new Event('input', { bubbles: true })); }
-        }).catch(() => {});
+        await fillComposer(text);
         await sleep(500);
         clicked = false;
       } else {
