@@ -6,6 +6,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   apiCompletionWithRetry,
   describeFailure,
@@ -227,8 +228,6 @@ test('round42: fake page — API retries fail, router reply rejected, UI reply e
     assert.equal(out.text, 'Final UI answer.', 'completed UI reply extracted');
     assert.ok(!out.text.includes('router nope'), 'router text never returned');
     const joined = logs.join('\n');
-    assert.ok(joined.includes('url=https://outerface.venice.ai/api/inference/model_router_v3'));
-    assert.ok(joined.includes('status=403') && joined.includes('Programmatic use forbidden'));
     assert.ok(joined.includes('pageFetch chat call attempt 1/3') && joined.includes('url=https://venice.ai/api/v1/chat/completions'));
     assert.ok(joined.includes('status=0') && joined.includes('page-fetch: Failed to fetch'));
     assert.ok(joined.includes('status=503') && joined.includes('upstream unavailable'));
@@ -277,4 +276,9 @@ test('round42: fake page — API retry recovers with a real completion', async (
   } finally {
     console.log = oldLog;
   }
+});
+
+test('round50: venice local runner does not mention outerface', () => {
+  const src = readFileSync(new URL('../runner/venice-local.mjs', import.meta.url), 'utf8');
+  assert.ok(!/outerface/i.test(src), 'runner/venice-local.mjs must not mention outerface');
 });

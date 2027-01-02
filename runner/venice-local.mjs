@@ -32,9 +32,7 @@ import { VENICE_GUEST_MODEL_DEFS } from '../lib/venice-guest-models.mjs';
 import {
   apiCompletionWithRetry,
   describeFailure,
-  isRetryableStatus,
   parseCompletion,
-  retryWithBackoff,
   waitForUiReply,
 } from './venice-extract.mjs';
 
@@ -616,7 +614,6 @@ export async function recycleIdentityPage(ident) {
 const pool = new IdentityPool();
 
 // ─── venice calls ────────────────────────────────────────────────────────────
-const OUTERFACE_URL = 'https://outerface.venice.ai/api/inference/model_router_v3';
 const chatApiUrl = () => `${CFG.base}${CFG.apiPath}/chat/completions`;
 const VENICE_GUEST_ID = Object.fromEntries(VENICE_GUEST_MODEL_DEFS.map((d) => [d.family, d.id]));
 
@@ -629,42 +626,7 @@ export async function chatOnce(ident, { messages, prompt, model, replyWaitMs }) 
     stream: false,
   };
 
-  // 1) outerface endpoint the frontend calls (browser fetch, page cookies)
-  const outerface = await retryWithBackoff(async () => ident.page.evaluate(async (msgs) => {
-    try {
-      const r = await fetch('https://outerface.venice.ai/api/inference/model_router_v3', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          text: msgs.map(m => m.content).join('\n'),
-          has_image: false,
-          messages: msgs.map(m => ({ role: m.role || 'user', content: m.content })),
-          tokenCount: 0,
-          image_source: 'NONE'
-        })
-      });
-      const text = await r.text();
-      return { status: r.status, text: text.slice(0, 20000) };
-    } catch (e) {
-      return { status: 0, text: `page-fetch: ${e && e.message ? e.message : e}` };
-    }
-  }, payload.messages).catch((e) => ({ status: 0, text: `page-eval: ${e && e.message ? e.message : e}` })), {
-    tries: 2,
-    baseMs: 800,
-    sleepFn: sleep,
-    onFailure: (attempt, r) => log(`#${ident.id} ${describeFailure({ label: `outerface fetch attempt ${attempt}/2`, url: OUTERFACE_URL, status: r.status, body: r.text })}`),
-  });
-  const ofRes = outerface.res;
-  if (ofRes.status === 200) {
-    const reply = parseCompletion(ofRes.text);
-    if (reply) return { status: 200, text: reply };
-    log(`#${ident.id} ${describeFailure({ label: 'outerface returned no completion content', url: OUTERFACE_URL, status: ofRes.status, body: ofRes.text, note: 'router/error/empty JSON rejected' })}`);
-  } else if (!isRetryableStatus(ofRes.status)) {
-    log(`#${ident.id} ${describeFailure({ label: 'outerface fetch', url: OUTERFACE_URL, status: ofRes.status, body: ofRes.text })}`);
-  }
-
-  // 2) /api/v1/chat/completions through pageFetch, with retry/backoff/logging
+  // 1) /api/v1/chat/completions through pageFetch, with retry/backoff/logging
   const api = await apiCompletionWithRetry({
     url: chatApiUrl(),
     id: ident.id,
@@ -676,7 +638,7 @@ export async function chatOnce(ident, { messages, prompt, model, replyWaitMs }) 
   });
   if (api.status === 200 && api.text) return { status: 200, text: api.text };
 
-  // 3) UI path — submit in the page and read the reply back from the DOM
+  // 2) UI path — submit in the page and read the reply back from the DOM
   // or from conversation API responses captured from the page's own fetch.
   const text = prompt || (messages || []).filter(m => m.role === 'user').map(m => m.content).join('\n').slice(0, 4000);
   if (!text) return { status: 400, text: 'empty prompt' };
